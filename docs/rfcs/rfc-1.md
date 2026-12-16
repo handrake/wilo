@@ -35,13 +35,15 @@ Milestone 1 establishes the vertical slice from source code to runnable Wasmtime
 
 ### 2.1 Lexical Conventions & Literals
 - Line comments begin with `;`.
+- Commas (`,`) are treated as whitespace (Clojure-style).
 - Identifiers allow kebab-case and standard Lisp symbols (e.g. `print-char`, `apply-twice`, `<=`).
+- Reserved special forms in call-head position: `defn`, `fn`, `let`, `if`, `do`, `as`, `and`, `or`. Reserved literal keywords: `true`, `false`, `nil`. Top-level `defn` cannot redefine built-in names (local `let`/`fn` bindings may shadow them).
 - Literals:
-  - **Integers:** `42` (polymorphic `Int`, defaults to `i64`), `42i32`, `42i64`
+  - **Integers:** `42` (polymorphic `Int`, defaults to `i64`), `42i32`, `42i64` (validated to fit the target `i32`/`i64` signed range once concretized)
   - **Floats:** `3.14` (polymorphic `Float`, defaults to `f64`), `3.14f32`, `3.14f64`
   - **Booleans:** `true`, `false`
   - **Unit:** `nil`
-  - **Characters:** `\a`, `\0`, `\space`, `\newline` (Unicode scalar / ASCII code point stored as `i32`)
+  - **Characters:** single characters (`\a`, `\0` for digit `'0'`) and named escapes (`\space`, `\newline`, `\tab`, `\return`, `\nul`), stored as Unicode scalar values in `i32`
 
 ### 2.2 Core Forms
 ```clojure
@@ -49,28 +51,28 @@ Milestone 1 establishes the vertical slice from source code to runnable Wasmtime
 (defn name [x y]
   body...)
 
-;; Optional type annotations on parameters / return type
+;; Optional type annotations on parameters / return type (function type syntax: `(fn [T1 T2] R)`)
 (defn add [^i32 x ^i32 y] -> i32
   (+ x y))
 
-;; Anonymous closure (implicit `do` body)
-(fn [x y]
+;; Anonymous closure (optional parameter/return annotations; implicit `do` body)
+(fn [^i32 x y] -> i32
   body...)
 
-;; Sequential, non-recursive local bindings (implicit `do` body)
-(let [a 1
+;; Sequential, non-recursive local bindings (optional `^T` annotations; implicit `do` body)
+(let [^i64 a 1
       b (+ a 2)]
   (* a b))
 
-;; Conditional expression (both branches must unify to the same type)
+;; Conditional expression (else branch is mandatory; both branches must unify to the same type)
 (if cond
   then-expr
   else-expr)
 
-;; Sequencing (evaluates expressions left-to-right; returns the last expression's value)
+;; Sequencing (evaluates expressions left-to-right; returns the last value; empty `(do)` evaluates to `nil`)
 (do e1 e2 e3)
 
-;; Explicit type ascription
+;; Explicit type ascription (unifies with type `T`; does not perform numeric casts/coercions)
 (as i32 42)
 
 ;; Function application (multi-argument, not auto-curried)
@@ -78,11 +80,11 @@ Milestone 1 establishes the vertical slice from source code to runnable Wasmtime
 ```
 
 ### 2.3 Built-in Operations & I/O
-- **Arithmetic:** `+`, `-`, `*`, `/` (`Num`), `%` (`Int`)
-- **Comparison:** `=`, `!=` (`Eq`), `<`, `<=`, `>`, `>=` (`Ord`)
-- **Boolean:** `not` (`bool -> bool`), plus short-circuiting `and` / `or`
-- **I/O:** `(print-char c)` of type `(char) -> unit`
-- **Entrypoint:** Every executable module defines `(defn main [] ...)` with type `() -> unit`.
+- **Arithmetic:** binary `+`, `-`, `*`, `/` (`Num`), unary negation `(- x)` (`Num`), binary `%` (`Int`). Integer `/` and `%` are signed (`div_s`, `rem_s`, trapping on division by zero or `MIN / -1` per Wasm semantics). Numeric/character conversion primitives are deferred past Milestone 1.
+- **Comparison:** binary `=`, `!=` (`Eq`), binary `<`, `<=`, `>`, `>=` (`Ord`). Integer ordering is signed (`lt_s`, etc.), `char` ordering is unsigned (`lt_u`, etc.), and float equality/ordering follows standard Wasm IEEE 754 instructions (`f32.eq`, `f64.lt`, etc.).
+- **Boolean:** `not` of type `(fn [bool] bool)`, plus variadic (0..N) short-circuiting special forms `and` / `or` (desugared to nested `if`, with `(and)` = `true` and `(or)` = `false`; not first-class values).
+- **I/O:** `(print-char c)` of type `(fn [char] unit)`.
+- **Entrypoint:** Every executable module defines `(defn main [] ...)` with type `(fn [] unit)`.
 
 ---
 
@@ -90,7 +92,7 @@ Milestone 1 establishes the vertical slice from source code to runnable Wasmtime
 
 ### 3.1 Types
 - **Primitives:** `i32`, `i64`, `f32`, `f64`, `bool`, `char`, `unit`
-- **Functions:** `(T1, T2, ..., Tn) -> R` (arity is part of the type; functions are not curried)
+- **Functions:** `(fn [T1 T2 ... Tn] R)` (arity is part of the type; functions are not curried)
 
 ### 3.2 Constrained Rank-1 Hindley-Milner Inference
 Type variables carry an optional built-in constraint:
@@ -101,13 +103,13 @@ Type variables carry an optional built-in constraint:
 | `Num` | `i32`, `i64`, `f32`, `f64` | `i64` |
 | `Int` | `i32`, `i64` | `i64` |
 | `Float` | `f32`, `f64` | `f64` |
-| `Eq` | `i32`, `i64`, `f32`, `f64`, `bool`, `char`, `unit` | `i64` *(only if also constrained by `Num`/`Int`)* |
-| `Ord` | `i32`, `i64`, `f32`, `f64`, `char` | `i64` *(only if also constrained by `Num`/`Int`)* |
+| `Eq` | `i32`, `i64`, `f32`, `f64`, `bool`, `char`, `unit` | *(compile error if still unresolved)* |
+| `Ord` | `i32`, `i64`, `f32`, `f64`, `char` | *(compile error if still unresolved)* |
 
-- **Unification:** Unifying two constrained type variables intersects their constraint sets (e.g. `Num ∩ Int = Int`; `Int ∩ Float` is a type error). Unifying a constrained type variable with a concrete type checks membership.
-- **Generalization:** `defn` bindings generalize free type variables while preserving their constraints (e.g. `(defn add [x y] (+ x y))` infers `forall 'a: Num. ('a, 'a) -> 'a`).
-- **Mutual Recursion & Polymorphism:** Top-level definitions are grouped into strongly connected components (SCCs) in dependency order. Within an SCC, recursive references share monomorphic inference variables (standard HM—polymorphic recursion is rejected). After solving an SCC, its bindings are generalized for downstream callers.
-- **Defaulting:** During monomorphization from `main`, any remaining unconstrained numeric type variables default (`Int`/`Num` -> `i64`, `Float` -> `f64`). Any other ambiguous type variable is a compile error.
+- **Unification:** Unifying two constrained type variables intersects their constraint sets (e.g. `Num ∩ Int = Int`, `Eq ∩ Num = Num`, `Ord ∩ Float = Float`; `Int ∩ Float` is a type error). Unifying a constrained type variable with a concrete type checks membership.
+- **Generalization:** Only top-level `defn` bindings generalize free type variables while preserving their constraints (e.g. `(defn add [x y] (+ x y))` infers `forall 'a: Num. (fn ['a 'a] 'a)`). Local `let` bindings are monomorphic in Milestone 1 (no `let`-polymorphism).
+- **Mutual Recursion & Polymorphism:** Top-level definitions are grouped into strongly connected components (SCCs) in dependency order. Within an SCC, recursive references share monomorphic inference variables (standard HM—polymorphic recursion is rejected). After solving an SCC, its bindings are generalized for downstream callers. Because polymorphism is Rank-1 and polymorphic recursion is disallowed, monomorphization is guaranteed to terminate.
+- **Defaulting:** During monomorphization from `main`, any remaining unconstrained numeric type variables default (`Int`/`Num` -> `i64`, `Float` -> `f64`). Because `Eq`/`Ord` intersected with `Num`/`Int`/`Float` already narrow to those numeric constraints during unification, standalone unresolved `Eq`, `Ord`, or `None` variables are compile errors.
 
 ---
 
@@ -125,12 +127,12 @@ Source (.wilo)
 ```
 
 1. **Parse:** Tokenize S-expressions with source spans and parse into surface AST forms (`defn`, `fn`, `let`, `if`, `do`, `as`, calls, literals).
-2. **Typecheck:** Resolve names, compute top-level SCCs, run constrained HM inference, validate `main : () -> unit`, and attach resolved types/schemes to AST nodes.
+2. **Typecheck:** Resolve names, compute top-level SCCs, run constrained HM inference, validate `main : (fn [] unit)`, and attach resolved types/schemes to AST nodes.
 3. **Monomorphize & Closure Lift:**
    - Starting from `main`, walk reachable expressions and specialize every polymorphic `defn` call for each concrete argument/return type tuple.
-   - Compute free variables for every `fn` expression, lift each lambda body to a top-level concrete Wasm function, and record its closure subtype layout.
-   - When a top-level `defn` is used as a first-class value (not directly called), synthesize a zero-capture closure wrapper for it.
-4. **Emit WAT:** Emit WASI imports, 1-page scratch memory, WasmGC `rec` type definitions and closure subtypes, `(elem declare func ...)`, lifted/monomorphized functions, `_start` wrapper, and the `print-char` shim.
+   - Perform flat closure conversion: compute free variables (including variables transitively required by nested lambdas) for every `fn` expression, lift each lambda body to a top-level concrete Wasm function, and record its closure subtype layout.
+   - When a top-level `defn` or built-in operator (`+`, `not`, `print-char`, etc.) is used as a first-class value (not directly called), synthesize a monomorphized zero-capture closure wrapper for it.
+4. **Emit WAT:** Emit WasmGC `rec` type definitions (in topological dependency order) and closure subtypes, WASI imports and exported 1-page scratch memory, `(elem declare func ...)`, the `print-char` shim, lifted/monomorphized functions (with unique mangled/indexed WAT identifiers and distinct Wasm locals for shadowed `let` bindings), and the `_start` wrapper.
 
 ---
 
@@ -151,11 +153,13 @@ Source (.wilo)
 - `unit` parameters are omitted from Wasm function signatures and call arguments.
 - Functions returning `unit` have no `(result ...)` clause.
 - `unit` captured variables are omitted from closure struct fields.
-- Evaluating a `unit`-typed expression executes its side effects and leaves 0 values on the Wasm operand stack.
+- `let` bindings of type `unit` do not allocate a Wasm local; their initializer is evaluated solely for side effects.
+- Evaluating a `unit`-typed expression executes its side effects and leaves 0 values on the Wasm operand stack. In `do` (and implicit `do` bodies), non-final expressions emit `drop` if non-`unit` and emit no `drop` if `unit`.
+- `Eq` on `unit` (`=`, `!=`) evaluates both operands left-to-right for side effects and produces `i32.const 1` (for `=`) or `i32.const 0` (for `!=`).
 - `nil` emits no instructions.
 
 ### 5.2 Closures (Unboxed WasmGC Subtyping)
-Each distinct concrete closure signature `(T1, ..., Tn) -> R` emits a mutually recursive `rec` group pairing a base closure struct with its typed function signature:
+Each distinct post-unit-elision concrete closure signature emits a mutually recursive `rec` group pairing a base closure struct with its typed function signature. For higher-order closure signatures that reference other closure types, `rec` groups are emitted in topological dependency order (inner closure types before outer ones):
 
 ```wat
 (rec
@@ -164,7 +168,7 @@ Each distinct concrete closure signature `(T1, ..., Tn) -> R` emits a mutually r
 )
 ```
 
-Each concrete lambda with that signature defines a final subtype storing its captured values unboxed:
+Each concrete lambda with that signature defines a final subtype storing its captured values unboxed (zero-capture lambdas and wrappers have no `$cap` fields):
 
 ```wat
 (type $clo_lam_0 (sub final $clo_i64_to_i64
@@ -173,26 +177,27 @@ Each concrete lambda with that signature defines a final subtype storing its cap
     (field $cap0 i64))))
 ```
 
-- **Closure creation:** `struct.new $clo_lam_0` with `(ref.func $lam_0)` followed by captured values. Every function referenced via `ref.func` is declared in `(elem declare func ...)`.
+- **Closure creation:** `struct.new $clo_lam_0` with `(ref.func $lam_0)` followed by captured values. Every lifted closure body function must explicitly declare `(type $fn_sig)` (required for WasmGC iso-recursive type equivalence) and be listed in `(elem declare func ...)`.
 - **Inside the lambda body:** Parameter 0 is `$env : (ref $clo_i64_to_i64)`. Captured values are read via `local.get $env`, `ref.cast (ref $clo_lam_0)`, `struct.get $clo_lam_0 $capN`.
-- **Closure invocation:** Push `$clo`, push non-unit arguments, push `(struct.get $clo_sig $code (local.get $clo))`, and execute `call_ref $fn_sig` (or `return_call_ref $fn_sig` in tail position).
-- **Direct top-level calls:** Calls where the callee is a known `defn` emit `call $fn` / `return_call $fn` directly with zero closure allocation.
+- **Closure invocation:** Evaluate the callee expression once into a temporary local `$clo` (preserving left-to-right evaluation order for arbitrary callee expressions), push non-unit arguments, push `(struct.get $clo_sig $code (ref.as_non_null (local.get $clo)))`, and execute `call_ref $fn_sig` (or `return_call_ref $fn_sig` in tail position). Closure-typed locals (including temporary callee locals) use `(ref null $clo_sig)` with `ref.as_non_null` on read for universal WasmGC validation without requiring definite-initialization proofs across control flow.
+- **Direct top-level calls & wrappers:** Calls where the callee is a known `defn` emit `call $fn` / `return_call $fn` directly with zero closure allocation; direct calls to built-ins inline Wasm instructions (or `call $print_char`). When a `defn` is used as a first-class value, its synthesized wrapper takes `$env`, ignores it, and forwards to the direct `defn` via `return_call`.
 
 ### 5.3 Tail-Call Positions
 Tail position propagates into:
 - The final expression of a `defn` or `fn` body,
 - The final expression of a `let` or `do` block,
-- Both the `then` and `else` branches of an `if` in tail position.
+- Both the `then` and `else` branches of an `if` in tail position (including the final operand of `and` / `or` via `if` desugaring),
+- The inner expression of `(as T expr)` in tail position.
 
 Calls in tail position emit `return_call` (direct) or `return_call_ref` (closure). Because `unit` is consistently elided across all signatures, caller and callee Wasm result types always match in tail position.
 
 ### 5.4 WASI Preview 1 I/O & Entrypoint
-To keep generated `.wat` standalone-runnable with `wasmtime`, the module imports `wasi_snapshot_preview1.fd_write` and declares a single 1-page linear memory strictly for the I/O scratch buffer:
+To keep generated `.wat` standalone-runnable with `wasmtime`, the module imports `wasi_snapshot_preview1.fd_write` and exports a single 1-page linear memory strictly for the I/O scratch buffer (WASI Preview 1 requires linear memory to be exported as `"memory"`):
 
 ```wat
 (import "wasi_snapshot_preview1" "fd_write"
   (func $fd_write (param i32 i32 i32 i32) (result i32)))
-(memory 1)
+(memory (export "memory") 1)
 
 ;; Memory layout:
 ;;   0..3 : iov.buf = 8
@@ -225,25 +230,25 @@ To keep generated `.wat` standalone-runnable with `wasmtime`, the module imports
 (defn apply-twice [f x]
   (f (f x)))
 
-(defn print-digits [n]
+(defn print-stars [n]
   (if (> n 0)
     (do
       (print-char \*)
-      (print-digits (- n 1)))
+      (print-stars (- n 1)))
     nil))
 
 (defn main []
   (let [offset 2
         add-offset (fn [x] (+ x offset))
         count (apply-twice add-offset 1)]
-    (print-digits count)
+    (print-stars count)
     (print-char \newline)))
 ```
 
 ### Target WAT Shape (Illustrative)
 - `apply-twice` is monomorphized to `$apply_twice_i64` taking `(param $f (ref $clo_i64_to_i64)) (param $x i64) (result i64)`.
 - `(fn [x] (+ x offset))` is lifted to `$lam_0` with subtype `$clo_lam_0` capturing `($cap0 i64)`.
-- `(print-digits (- n 1))` is in tail position and lowers to `(return_call $print_digits ...)`.
+- `(print-stars (- n 1))` is in tail position and lowers to `(return_call $print_stars ...)`.
 - `main` returns `unit` (0 results) and is invoked by `(func (export "_start"))`.
 
 ---
@@ -251,7 +256,7 @@ To keep generated `.wat` standalone-runnable with `wasmtime`, the module imports
 ## 7. Verification Strategy
 
 1. **Unit tests per pass:** Lexer/parser roundtrips, HM unification & constraint intersection/error cases, monomorphization specialization, and closure free-variable capture.
-2. **End-to-end validation:** Compile `.wilo` test fixtures to `.wat` and execute them via `wasmtime` (verifying WasmGC + `tail-call` validation, exit status `0`, and exact stdout output).
+2. **End-to-end validation:** Compile `.wilo` test fixtures to `.wat` and execute them via `wasmtime run -W gc=y,function-references=y,tail-call=y <file.wat>` (verifying WasmGC + `tail-call` validation, exit status `0`, and exact stdout output).
 3. **Tail-call stress test:** Deep recursion (e.g. 1,000,000 tail-recursive steps) must complete without overflowing the Wasm stack.
 
 ---
