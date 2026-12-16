@@ -2209,3 +2209,186 @@ fn collect_expr_refs(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    fn check(src: &str) -> Result<TypedProgram, CompileError> {
+        let prog = parse(src).expect("parse should succeed");
+        typecheck(&prog)
+    }
+
+    #[test]
+    fn constrained_generalization_preserves_exact_constraints() {
+        let typed = check(
+            r#"
+            (defn add [x y] (+ x y))
+            (defn inc [x] (+ x 1))
+            (defn lt-fn [x y] (< x y))
+            (defn same [x y] (= x y))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("typecheck");
+
+        assert_eq!(typed.defns["add"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["add"].scheme.quantified[0].1, Constraint::NUM);
+
+        assert_eq!(typed.defns["inc"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["inc"].scheme.quantified[0].1, Constraint::INT);
+
+        assert_eq!(typed.defns["lt-fn"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["lt-fn"].scheme.quantified[0].1, Constraint::ORD);
+
+        assert_eq!(typed.defns["same"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["same"].scheme.quantified[0].1, Constraint::EQ);
+    }
+
+    #[test]
+    fn local_shadowing_overrides_unary_minus_builtin() {
+        let typed = check(
+            r#"
+            (defn main []
+              (let [- (fn [x] (= x \a))]
+                (if (- \a) nil nil)))
+            "#,
+        )
+        .expect("shadowed `-` should accept char, not Num");
+
+        // Verify the call callee inside the `let` body resolved to LocalVar("-")
+        let TypedExprKind::Let { body, .. } = &typed.defns["main"].body[0].kind else {
+            panic!("expected let");
+        };
+        let TypedExprKind::If { cond, .. } = &body[0].kind else {
+            panic!("expected if");
+        };
+        let TypedExprKind::Call { callee, .. } = &cond.kind else {
+            panic!("expected call");
+        };
+        assert!(matches!(&callee.kind, TypedExprKind::LocalVar(s) if s == "-"));
+    }
+
+    #[test]
+    fn scc_dependency_order_and_shadowing_isolation() {
+        let prog = parse(
+            r#"
+            (defn main [] (a 1))
+            (defn a [n] (if (= n 0) (leaf n) (b (- n 1))))
+            (defn b [n] (if (= n 0) (leaf n) (a (- n 1))))
+            (defn leaf [x]
+              ;; Shadowing `main` locally must not create a false dependency edge
+              (let [main (+ x 1)] main))
+            "#,
+        )
+        .expect("parse");
+
+        let defn_order: Vec<String> = prog.defns.iter().map(|d| d.name.clone()).collect();
+        let defn_map: HashMap<String, &Defn> =
+            prog.defns.iter().map(|d| (d.name.clone(), d)).collect();
+        let sccs = compute_sccs(&defn_order, &defn_map);
+
+        let pos = |name: &str| {
+            sccs.iter()
+                .position(|scc| scc.iter().any(|n| n == name))
+                .expect("defn in scc")
+        };
+
+        assert!(pos("leaf") < pos("a"), "callees must precede callers");
+        assert_eq!(pos("a"), pos("b"), "mutually recursive fns share one SCC");
+        assert!(pos("a") < pos("main"), "a/b SCC must precede main");
+        assert_eq!(sccs[pos("leaf")].len(), 1);
+        assert_eq!(sccs[pos("main")].len(), 1);
+    }
+
+    #[test]
+    fn exhaustiveness_bool_tuple_matrix_and_witness() {
+        check(
+            r#"
+            (defn f [t]
+              (match t
+                [(tuple true true) 1]
+                [(tuple true false) 2]
+                [(tuple false _) 3]))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("complete bool tuple matrix should pass");
+
+        let err = check(
+            r#"
+            (defn f [t]
+              (match t
+                [(tuple true true) 1]
+                [(tuple false _) 3]))
+            (defn main [] nil)
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "type");
+        assert!(err.message.contains("(tuple true false)"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn exhaustiveness_single_variant_and_recursive_adt_termination() {
+        check(
+            r#"
+            (deftype Wrapper [a] (Wrap a))
+            (defn unwrap [w]
+              (match w
+                [(Wrap x) x]))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("single-variant ADT is exhaustive with one arm");
+
+        let err = check(
+            r#"
+            (deftype List [a]
+              (Nil)
+              (Cons a (List a)))
+            (defn bad [xs]
+              (match xs
+                [(Nil) 0]))
+            (defn main [] nil)
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "type");
+        assert!(err.message.contains("(Cons _ _)"), "got: {}", err.message);
+
+        let err2 = check(
+            r#"
+            (deftype Option [a] (None) (Some a))
+            (deftype List [a] (Nil) (Cons a (List a)))
+            (defn bad2 [xs]
+              (match xs
+                [(Nil) 0]
+                [(Cons (None) _) 1]
+                [(Cons (Some true) _) 2]))
+            (defn main [] nil)
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err2.stage, "type");
+        assert!(
+            err2.message.contains("(Cons (Some false) _)"),
+            "got: {}",
+            err2.message
+        );
+    }
+
+    #[test]
+    fn occurs_check_rejects_infinite_type_inside_tuple() {
+        let err = check(
+            r#"
+            (defn bad [f] (f (tuple f 1)))
+            (defn main [] nil)
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "type");
+        assert!(err.message.contains("infinite type"));
+    }
+}

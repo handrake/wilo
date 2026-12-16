@@ -792,3 +792,23 @@ fn rejects_invalid_bench_builtin_types_and_redefinition() {
     assert_eq!(err.stage, "type");
     assert!(err.message.contains("cannot redefine built-in"));
 }
+
+#[test]
+fn unit_elision_preserves_left_to_right_side_effect_order() {
+    let src = r#"
+        (defn take-two-units [^unit a ^unit b] nil)
+
+        (defn main []
+          (let [clo (fn [^unit a ^unit b] nil)]
+            (take-two-units (print-char \1) (print-char \2))
+            (clo (print-char \3) (print-char \4))
+            (let [_ (= (print-char \5) (print-char \6))
+                  _ (tuple (print-char \7) (print-char \8))
+                  _ (get (do (print-char \9) (tuple nil 42)) 0)]
+              nil)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile unit side-effect ordering");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "123456789");
+    }
+}

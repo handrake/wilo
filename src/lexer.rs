@@ -168,3 +168,107 @@ fn parse_float(s: &str, span: Span) -> Result<f64, CompileError> {
     s.parse::<f64>()
         .map_err(|_| CompileError::new("lex", format!("invalid float literal `{s}`"), span))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(src: &str) -> Vec<Token> {
+        tokenize(src)
+            .expect("tokenize should succeed")
+            .into_iter()
+            .map(|t| t.node)
+            .collect()
+    }
+
+    #[test]
+    fn numeric_boundaries_and_suffixes() {
+        assert_eq!(
+            kinds("-9223372036854775808 9223372036854775807 -2147483648i32 2147483647i32 0i64"),
+            vec![
+                Token::Int(i64::MIN as i128, None),
+                Token::Int(i64::MAX as i128, None),
+                Token::Int(i32::MIN as i128, Some(IntWidth::I32)),
+                Token::Int(i32::MAX as i128, Some(IntWidth::I32)),
+                Token::Int(0, Some(IntWidth::I64)),
+            ]
+        );
+        assert_eq!(
+            kinds("-0.5 3.14f32 2.0f64 1f32 0f64"),
+            vec![
+                Token::Float(-0.5, None),
+                Token::Float(3.14, Some(FloatWidth::F32)),
+                Token::Float(2.0, Some(FloatWidth::F64)),
+                Token::Float(1.0, Some(FloatWidth::F32)),
+                Token::Float(0.0, Some(FloatWidth::F64)),
+            ]
+        );
+    }
+
+    #[test]
+    fn minus_disambiguation() {
+        assert_eq!(
+            kinds("- -foo -> -42 -1.5"),
+            vec![
+                Token::Ident("-".into()),
+                Token::Ident("-foo".into()),
+                Token::Ident("->".into()),
+                Token::Int(-42, None),
+                Token::Float(-1.5, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn char_literals_and_named_escapes() {
+        assert_eq!(
+            kinds(r"\a \0 \\ \( \) \newline \space \tab \return \nul \λ"),
+            vec![
+                Token::Char('a'),
+                Token::Char('0'),
+                Token::Char('\\'),
+                Token::Char('('),
+                Token::Char(')'),
+                Token::Char('\n'),
+                Token::Char(' '),
+                Token::Char('\t'),
+                Token::Char('\r'),
+                Token::Char('\0'),
+                Token::Char('λ'),
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_and_commas_as_whitespace() {
+        assert_eq!(
+            kinds("(a, b, ; comment\n c); eof comment without newline"),
+            vec![
+                Token::LParen,
+                Token::Ident("a".into()),
+                Token::Ident("b".into()),
+                Token::Ident("c".into()),
+                Token::RParen,
+            ]
+        );
+    }
+
+    #[test]
+    fn lexer_rejects_malformed_chars_and_numbers() {
+        let err = tokenize(r"\").unwrap_err();
+        assert_eq!(err.stage, "lex");
+        assert!(err.message.contains("unterminated character"));
+
+        let err = tokenize(r"\bogus").unwrap_err();
+        assert_eq!(err.stage, "lex");
+        assert!(err.message.contains("unknown character literal"));
+
+        let err = tokenize("12abc").unwrap_err();
+        assert_eq!(err.stage, "lex");
+        assert!(err.message.contains("invalid integer"));
+
+        let err = tokenize("1.2.3").unwrap_err();
+        assert_eq!(err.stage, "lex");
+        assert!(err.message.contains("invalid float"));
+    }
+}

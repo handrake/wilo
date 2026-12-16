@@ -794,3 +794,84 @@ fn desugar_or(args: Vec<Spanned<Expr>>, span: Span) -> Spanned<Expr> {
     }
     acc
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defrecord_one_vs_two_bracket_disambiguation() {
+        let prog = parse(
+            r#"
+            (defrecord Empty [])
+            (defrecord Point [^i64 x ^i64 y])
+            (defrecord Phantom [a] [])
+            (defrecord Pair [a b] [^a first ^b second])
+            "#,
+        )
+        .expect("parse defrecords");
+
+        assert_eq!(prog.records.len(), 4);
+        assert!(prog.records[0].type_params.is_empty());
+        assert!(prog.records[0].fields.is_empty());
+
+        assert!(prog.records[1].type_params.is_empty());
+        assert_eq!(prog.records[1].fields.len(), 2);
+
+        assert_eq!(prog.records[2].type_params.len(), 1);
+        assert!(prog.records[2].fields.is_empty());
+
+        assert_eq!(prog.records[3].type_params.len(), 2);
+        assert_eq!(prog.records[3].fields.len(), 2);
+    }
+
+    #[test]
+    fn desugars_empty_and_variadic_and_or_and_empty_do() {
+        let prog = parse(
+            r#"
+            (defn main []
+              (and)
+              (or)
+              (do))
+            "#,
+        )
+        .expect("parse");
+        let body = &prog.defns[0].body;
+        assert_eq!(body[0].node, Expr::BoolLit(true));
+        assert_eq!(body[1].node, Expr::BoolLit(false));
+        assert_eq!(body[2].node, Expr::NilLit);
+    }
+
+    #[test]
+    fn rejects_malformed_syntax() {
+        let cases = [
+            ("(defn f [x] x", "expected `)`"),
+            ("(defn f [x", "expected `]`"),
+            ("(defn f [x])", "requires at least one body"),
+            ("(defn main [] ())", "empty call expression"),
+            ("(defn main [] (tuple 1))", "at least 2 elements"),
+            ("(defn main [] (if true 1))", "expected"),
+            ("(defn main [] (let [x 1]))", "at least one body"),
+            ("(defn main [] (fn [x]))", "at least one body"),
+            ("(defn main [] (match 1))", "at least one arm"),
+            ("(defn main [] (match 1 [_]))", "at least one body"),
+            ("(defn main [] (get x -1))", "must be non-negative"),
+            ("(defn main [] (defn inner [] nil))", "only allowed at top level"),
+            ("(defn main [] (deftype T (A)))", "only allowed at top level"),
+            ("(deftype Empty)", "requires at least one variant"),
+            ("(defn f [^(tuple i64) x] x)", "at least 2 element types"),
+            ("(defn f [^(Option) x] x)", "has no arguments"),
+            ("(defn main [] (match t [(tuple x) x]))", "at least 2 sub-patterns"),
+        ];
+
+        for (src, expected_substr) in cases {
+            let err = parse(src).unwrap_err();
+            assert_eq!(err.stage, "parse", "src: {src}");
+            assert!(
+                err.message.contains(expected_substr),
+                "src: {src}\nexpected `{expected_substr}` in `{}`",
+                err.message
+            );
+        }
+    }
+}
