@@ -1,0 +1,28 @@
+; RFC-2 Milestone 2 example: generic recursive ADTs, records, tuples, and match
+
+(deftype List [a]
+  (Nil)
+  (Cons a (List a)))
+
+(defrecord Pair [a b] [^a first ^b second])
+
+(defn sum-acc [xs acc]
+  (match xs
+    [(Nil) acc]
+    [(Cons h t) (sum-acc t (+ acc h))]))
+
+(defn map-list [f xs]
+  (match xs
+    [(Nil) (Nil)]
+    [(Cons h t) (Cons (f h) (map-list f t))]))
+
+(defn main []
+  (let [xs (Cons 1 (Cons 2 (Cons 3 (Nil))))
+        ys (map-list (fn [x] (* x 10)) xs)
+        p (Pair (sum-acc ys 0) (tuple \O \K))]
+    (if (= (get p first) 60)
+      (do
+        (print-char (get (get p second) 0))
+        (print-char (get (get p second) 1))
+        (print-char \newline))
+      nil)))
