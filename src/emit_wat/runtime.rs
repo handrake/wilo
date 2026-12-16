@@ -22,15 +22,38 @@ impl<'a> WatEmitter<'a> {
         // Scratch linear memory layout (1 page):
         //   0..3   : iov.buf
         //   4..7   : iov.len
-        //   8      : scratch byte for `$print_char`
+        //   8..11  : 4-byte UTF-8 scratch buffer for `$print_char`
         //   12..15 : nwritten out-param for `fd_write`
         //   16..23 : 8-byte aligned timestamp out-param for `$clock_ns`
         //   32..63 : decimal digit buffer for `$print_i64` (up to 20 bytes, written backwards from 64)
         self.out.push_str(
             "  (func $print_char (param $c i32)\n\
+             \x20   (local $len i32)\n\
+             \x20   (if (i32.lt_u (local.get $c) (i32.const 128))\n\
+             \x20     (then\n\
+             \x20       (i32.store8 (i32.const 8) (local.get $c))\n\
+             \x20       (local.set $len (i32.const 1)))\n\
+             \x20     (else\n\
+             \x20       (if (i32.lt_u (local.get $c) (i32.const 2048))\n\
+             \x20         (then\n\
+             \x20           (i32.store8 (i32.const 8) (i32.or (i32.const 192) (i32.shr_u (local.get $c) (i32.const 6))))\n\
+             \x20           (i32.store8 (i32.const 9) (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))\n\
+             \x20           (local.set $len (i32.const 2)))\n\
+             \x20         (else\n\
+             \x20           (if (i32.lt_u (local.get $c) (i32.const 65536))\n\
+             \x20             (then\n\
+             \x20               (i32.store8 (i32.const 8) (i32.or (i32.const 224) (i32.shr_u (local.get $c) (i32.const 12))))\n\
+             \x20               (i32.store8 (i32.const 9) (i32.or (i32.const 128) (i32.and (i32.shr_u (local.get $c) (i32.const 6)) (i32.const 63))))\n\
+             \x20               (i32.store8 (i32.const 10) (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))\n\
+             \x20               (local.set $len (i32.const 3)))\n\
+             \x20             (else\n\
+             \x20               (i32.store8 (i32.const 8) (i32.or (i32.const 240) (i32.shr_u (local.get $c) (i32.const 18))))\n\
+             \x20               (i32.store8 (i32.const 9) (i32.or (i32.const 128) (i32.and (i32.shr_u (local.get $c) (i32.const 12)) (i32.const 63))))\n\
+             \x20               (i32.store8 (i32.const 10) (i32.or (i32.const 128) (i32.and (i32.shr_u (local.get $c) (i32.const 6)) (i32.const 63))))\n\
+             \x20               (i32.store8 (i32.const 11) (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))\n\
+             \x20               (local.set $len (i32.const 4))))))))\n\
              \x20   (i32.store (i32.const 0) (i32.const 8))\n\
-             \x20   (i32.store (i32.const 4) (i32.const 1))\n\
-             \x20   (i32.store8 (i32.const 8) (local.get $c))\n\
+             \x20   (i32.store (i32.const 4) (local.get $len))\n\
              \x20   (drop (call $fd_write\n\
              \x20     (i32.const 1)\n\
              \x20     (i32.const 0)\n\
