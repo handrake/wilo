@@ -65,7 +65,7 @@ impl Constraint {
         }
     }
 
-    pub fn allows_func(self) -> bool {
+    pub fn allows_non_prim(self) -> bool {
         matches!(self, Constraint::Any)
     }
 
@@ -139,6 +139,8 @@ impl fmt::Display for Constraint {
 pub enum Type {
     Prim(PrimType),
     Func(Vec<Type>, Box<Type>),
+    Tuple(Vec<Type>),
+    Named(String, Vec<Type>),
     Var(TypeVarId),
 }
 
@@ -155,6 +157,24 @@ impl fmt::Display for Type {
                     write!(f, "{p}")?;
                 }
                 write!(f, "] {ret})")
+            }
+            Type::Tuple(elems) => {
+                write!(f, "(tuple")?;
+                for e in elems {
+                    write!(f, " {e}")?;
+                }
+                write!(f, ")")
+            }
+            Type::Named(name, args) => {
+                if args.is_empty() {
+                    write!(f, "{name}")
+                } else {
+                    write!(f, "({name}")?;
+                    for a in args {
+                        write!(f, " {a}")?;
+                    }
+                    write!(f, ")")
+                }
             }
             Type::Var(id) => write!(f, "'t{}", id.0),
         }
@@ -177,6 +197,8 @@ pub enum ConcreteType {
     Char,
     Unit,
     Func(Vec<ConcreteType>, Box<ConcreteType>),
+    Tuple(Vec<ConcreteType>),
+    Named(String, Vec<ConcreteType>),
 }
 
 impl ConcreteType {
@@ -217,6 +239,26 @@ impl ConcreteType {
                 s.push_str(&ret.mangle());
                 s
             }
+            ConcreteType::Tuple(elems) => {
+                let mut s = String::from("tup");
+                for e in elems {
+                    s.push('_');
+                    s.push_str(&e.mangle());
+                }
+                s
+            }
+            ConcreteType::Named(name, args) => {
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    let mut s = name.clone();
+                    for a in args {
+                        s.push('_');
+                        s.push_str(&a.mangle());
+                    }
+                    s
+                }
+            }
         }
     }
 }
@@ -240,6 +282,24 @@ impl fmt::Display for ConcreteType {
                     write!(f, "{p}")?;
                 }
                 write!(f, "] {ret})")
+            }
+            ConcreteType::Tuple(elems) => {
+                write!(f, "(tuple")?;
+                for e in elems {
+                    write!(f, " {e}")?;
+                }
+                write!(f, ")")
+            }
+            ConcreteType::Named(name, args) => {
+                if args.is_empty() {
+                    write!(f, "{name}")
+                } else {
+                    write!(f, "({name}")?;
+                    for a in args {
+                        write!(f, " {a}")?;
+                    }
+                    write!(f, ")")
+                }
             }
         }
     }

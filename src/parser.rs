@@ -1,4 +1,7 @@
-use crate::ast::{Defn, Expr, LetBinding, Param, PrimType, Program, TypeExpr};
+use crate::ast::{
+    AdtDef, Defn, Expr, FieldAccess, LetBinding, MatchArm, Param, Pattern, PrimType, Program,
+    RecordDef, RecordField, TypeExpr, VariantDef,
+};
 use crate::lexer::{Token, tokenize};
 use crate::span::{CompileError, Span, Spanned};
 
@@ -77,23 +80,36 @@ impl Parser {
     }
 
     fn parse_program(&mut self) -> Result<Program, CompileError> {
+        let mut records = Vec::new();
+        let mut adts = Vec::new();
         let mut defns = Vec::new();
         while self.peek().is_some() {
-            defns.push(self.parse_defn()?);
+            let open = self.expect_token(
+                Token::LParen,
+                "`(` to start top-level `defn`, `defrecord`, or `deftype`",
+            )?;
+            let (kw, kw_span) = self.expect_ident("`defn`, `defrecord`, or `deftype`")?;
+            match kw.as_str() {
+                "defn" => defns.push(self.parse_defn_rest(open)?),
+                "defrecord" => records.push(self.parse_defrecord_rest(open)?),
+                "deftype" => adts.push(self.parse_deftype_rest(open)?),
+                _ => {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("expected top-level `defn`, `defrecord`, or `deftype`, found `{kw}`"),
+                        kw_span,
+                    ));
+                }
+            }
         }
-        Ok(Program { defns })
+        Ok(Program {
+            records,
+            adts,
+            defns,
+        })
     }
 
-    fn parse_defn(&mut self) -> Result<Defn, CompileError> {
-        let open = self.expect_token(Token::LParen, "`(` to start top-level `defn`")?;
-        let (kw, kw_span) = self.expect_ident("`defn`")?;
-        if kw != "defn" {
-            return Err(CompileError::new(
-                "parse",
-                format!("expected top-level `defn`, found `{kw}`"),
-                kw_span,
-            ));
-        }
+    fn parse_defn_rest(&mut self, open: Span) -> Result<Defn, CompileError> {
         let (name, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
         let ret_ty = self.parse_optional_ret_ty()?;
@@ -114,6 +130,116 @@ impl Parser {
             params,
             ret_ty,
             body,
+            span: open.merge(close),
+        })
+    }
+
+    fn parse_defrecord_rest(&mut self, open: Span) -> Result<RecordDef, CompileError> {
+        let (name, _) = self.expect_ident("record name")?;
+
+        // Check if there are two `[...]` blocks: `[type-params] [^T field ...]`
+        // vs a single `[^T field ...]`.
+        let saved = self.pos;
+        let has_type_params = self.peek_has_second_bracket();
+        self.pos = saved;
+
+        let type_params = if has_type_params {
+            self.parse_type_params()?
+        } else {
+            Vec::new()
+        };
+
+        let fields = self.parse_record_fields()?;
+        let close = self.expect_token(Token::RParen, "`)` to close `defrecord`")?;
+        Ok(RecordDef {
+            name,
+            type_params,
+            fields,
+            span: open.merge(close),
+        })
+    }
+
+    /// Look ahead past a `[...]` group to see if another `[` immediately follows.
+    fn peek_has_second_bracket(&self) -> bool {
+        if !matches!(self.tokens.get(self.pos).map(|t| &t.node), Some(Token::LBracket)) {
+            return false;
+        }
+        let mut idx = self.pos + 1;
+        let mut depth = 1usize;
+        while idx < self.tokens.len() && depth > 0 {
+            match self.tokens[idx].node {
+                Token::LBracket => depth += 1,
+                Token::RBracket => depth -= 1,
+                _ => {}
+            }
+            idx += 1;
+        }
+        matches!(self.tokens.get(idx).map(|t| &t.node), Some(Token::LBracket))
+    }
+
+    fn parse_type_params(&mut self) -> Result<Vec<(String, Span)>, CompileError> {
+        self.expect_token(Token::LBracket, "`[` for type parameters")?;
+        let mut params = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+            let (name, span) = self.expect_ident("type parameter name")?;
+            params.push((name, span));
+        }
+        self.expect_token(Token::RBracket, "`]` to close type parameters")?;
+        Ok(params)
+    }
+
+    fn parse_record_fields(&mut self) -> Result<Vec<RecordField>, CompileError> {
+        self.expect_token(Token::LBracket, "`[` for record fields")?;
+        let mut fields = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+            let caret = self.expect_token(Token::Caret, "`^Type` annotation for record field")?;
+            let ty = self.parse_type_expr()?;
+            let (name, name_span) = self.expect_ident("record field name")?;
+            fields.push(RecordField {
+                name,
+                ty,
+                span: caret.merge(name_span),
+            });
+        }
+        self.expect_token(Token::RBracket, "`]` to close record fields")?;
+        Ok(fields)
+    }
+
+    fn parse_deftype_rest(&mut self, open: Span) -> Result<AdtDef, CompileError> {
+        let (name, _) = self.expect_ident("ADT name")?;
+        let type_params = if matches!(self.peek_kind(), Some(Token::LBracket)) {
+            self.parse_type_params()?
+        } else {
+            Vec::new()
+        };
+
+        let mut variants = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            let v_open = self.expect_token(Token::LParen, "`(` to start variant")?;
+            let (vname, _) = self.expect_ident("variant constructor name")?;
+            let mut vfields = Vec::new();
+            while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                vfields.push(self.parse_type_expr()?);
+            }
+            let v_close = self.expect_token(Token::RParen, "`)` to close variant")?;
+            variants.push(VariantDef {
+                name: vname,
+                fields: vfields,
+                span: v_open.merge(v_close),
+            });
+        }
+        if variants.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                format!("`deftype {name}` requires at least one variant"),
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `deftype`")?;
+        Ok(AdtDef {
+            name,
+            type_params,
+            variants,
             span: open.merge(close),
         })
     }
@@ -153,44 +279,71 @@ impl Parser {
                 span,
             }) => {
                 let prim = match name.as_str() {
-                    "i32" => PrimType::I32,
-                    "i64" => PrimType::I64,
-                    "f32" => PrimType::F32,
-                    "f64" => PrimType::F64,
-                    "bool" => PrimType::Bool,
-                    "char" => PrimType::Char,
-                    "unit" => PrimType::Unit,
-                    _ => {
-                        return Err(CompileError::new(
-                            "parse",
-                            format!("unknown type `{name}`"),
-                            span,
-                        ));
-                    }
+                    "i32" => Some(PrimType::I32),
+                    "i64" => Some(PrimType::I64),
+                    "f32" => Some(PrimType::F32),
+                    "f64" => Some(PrimType::F64),
+                    "bool" => Some(PrimType::Bool),
+                    "char" => Some(PrimType::Char),
+                    "unit" => Some(PrimType::Unit),
+                    _ => None,
                 };
-                Ok(TypeExpr::Prim(prim))
+                if let Some(p) = prim {
+                    Ok(TypeExpr::Prim(p))
+                } else {
+                    Ok(TypeExpr::Named(name, vec![], span))
+                }
             }
             Some(Spanned {
                 node: Token::LParen,
-                span: _,
+                span: open,
             }) => {
-                let (kw, kw_span) = self.expect_ident("`fn` in function type")?;
-                if kw != "fn" {
-                    return Err(CompileError::new(
-                        "parse",
-                        format!("expected `(fn [ParamTypes...] ReturnType)`, found `{kw}`"),
-                        kw_span,
-                    ));
+                let (head, head_span) = self.expect_ident("type constructor")?;
+                match head.as_str() {
+                    "fn" => {
+                        self.expect_token(Token::LBracket, "`[` in function type")?;
+                        let mut params = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+                            params.push(self.parse_type_expr()?);
+                        }
+                        self.expect_token(Token::RBracket, "`]` in function type")?;
+                        let ret = self.parse_type_expr()?;
+                        self.expect_token(Token::RParen, "`)` in function type")?;
+                        Ok(TypeExpr::Func(params, Box::new(ret)))
+                    }
+                    "tuple" => {
+                        let mut elems = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                            elems.push(self.parse_type_expr()?);
+                        }
+                        let close = self.expect_token(Token::RParen, "`)` in tuple type")?;
+                        if elems.len() < 2 {
+                            return Err(CompileError::new(
+                                "parse",
+                                "tuple type requires at least 2 element types",
+                                open.merge(close),
+                            ));
+                        }
+                        Ok(TypeExpr::Tuple(elems))
+                    }
+                    _ => {
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                            args.push(self.parse_type_expr()?);
+                        }
+                        let close = self.expect_token(Token::RParen, "`)` in type application")?;
+                        if args.is_empty() {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "type application `({head})` has no arguments; write `{head}` directly"
+                                ),
+                                head_span.merge(close),
+                            ));
+                        }
+                        Ok(TypeExpr::Named(head, args, open.merge(close)))
+                    }
                 }
-                self.expect_token(Token::LBracket, "`[` in function type")?;
-                let mut params = Vec::new();
-                while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
-                    params.push(self.parse_type_expr()?);
-                }
-                self.expect_token(Token::RBracket, "`]` in function type")?;
-                let ret = self.parse_type_expr()?;
-                self.expect_token(Token::RParen, "`)` in function type")?;
-                Ok(TypeExpr::Func(params, Box::new(ret)))
             }
             Some(other) => Err(CompileError::new(
                 "parse",
@@ -261,11 +414,23 @@ impl Parser {
                     self.next();
                     return self.parse_or(open);
                 }
-                "defn" => {
+                "tuple" => {
+                    self.next();
+                    return self.parse_tuple_expr(open);
+                }
+                "get" => {
+                    self.next();
+                    return self.parse_get_expr(open);
+                }
+                "match" => {
+                    self.next();
+                    return self.parse_match_expr(open);
+                }
+                "defn" | "defrecord" | "deftype" => {
                     let sp = self.next().unwrap().span;
                     return Err(CompileError::new(
                         "parse",
-                        "`defn` is only allowed at top level; use `fn` for local closures",
+                        format!("`{head}` is only allowed at top level"),
                         sp,
                     ));
                 }
@@ -295,6 +460,161 @@ impl Parser {
             },
             open.merge(close),
         ))
+    }
+
+    fn parse_tuple_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let mut elems = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            elems.push(self.parse_expr()?);
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `tuple`")?;
+        let span = open.merge(close);
+        if elems.len() < 2 {
+            return Err(CompileError::new(
+                "parse",
+                "`tuple` requires at least 2 elements",
+                span,
+            ));
+        }
+        Ok(Spanned::new(Expr::Tuple(elems), span))
+    }
+
+    fn parse_get_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let target = self.parse_expr()?;
+        let field = match self.next() {
+            Some(Spanned {
+                node: Token::Int(v, None),
+                span,
+            }) => {
+                if v < 0 {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("tuple index `{v}` must be non-negative"),
+                        span,
+                    ));
+                }
+                let idx = usize::try_from(v).map_err(|_| {
+                    CompileError::new("parse", format!("tuple index `{v}` is too large"), span)
+                })?;
+                FieldAccess::Index(idx, span)
+            }
+            Some(Spanned {
+                node: Token::Ident(name),
+                span,
+            }) => FieldAccess::Name(name, span),
+            Some(other) => {
+                return Err(CompileError::new(
+                    "parse",
+                    format!(
+                        "expected field name or non-negative integer index in `get`, found {:?}",
+                        other.node
+                    ),
+                    other.span,
+                ));
+            }
+            None => {
+                return Err(CompileError::new(
+                    "parse",
+                    "expected field name or tuple index in `get`, found end of input",
+                    self.eof_span(),
+                ));
+            }
+        };
+        let close = self.expect_token(Token::RParen, "`)` to close `get`")?;
+        Ok(Spanned::new(
+            Expr::FieldGet {
+                target: Box::new(target),
+                field,
+            },
+            open.merge(close),
+        ))
+    }
+
+    fn parse_match_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let scrutinee = self.parse_expr()?;
+        let mut arms = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            let arm_open = self.expect_token(Token::LBracket, "`[` to start `match` arm")?;
+            let pattern = self.parse_pattern()?;
+            let mut body = Vec::new();
+            while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+                body.push(self.parse_expr()?);
+            }
+            if body.is_empty() {
+                return Err(CompileError::new(
+                    "parse",
+                    "`match` arm requires at least one body expression",
+                    arm_open,
+                ));
+            }
+            let arm_close = self.expect_token(Token::RBracket, "`]` to close `match` arm")?;
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: arm_open.merge(arm_close),
+            });
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `match`")?;
+        let span = open.merge(close);
+        if arms.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`match` requires at least one arm",
+                span,
+            ));
+        }
+        Ok(Spanned::new(
+            Expr::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span,
+        ))
+    }
+
+    fn parse_pattern(&mut self) -> Result<Spanned<Pattern>, CompileError> {
+        let tok = self.next().ok_or_else(|| {
+            CompileError::new("parse", "expected pattern, found end of input", self.eof_span())
+        })?;
+        match tok.node {
+            Token::Int(v, w) => Ok(Spanned::new(Pattern::IntLit(v, w), tok.span)),
+            Token::Float(v, w) => Ok(Spanned::new(Pattern::FloatLit(v, w), tok.span)),
+            Token::Char(c) => Ok(Spanned::new(Pattern::CharLit(c), tok.span)),
+            Token::Ident(s) => match s.as_str() {
+                "_" => Ok(Spanned::new(Pattern::Wildcard, tok.span)),
+                "true" => Ok(Spanned::new(Pattern::BoolLit(true), tok.span)),
+                "false" => Ok(Spanned::new(Pattern::BoolLit(false), tok.span)),
+                "nil" => Ok(Spanned::new(Pattern::NilLit, tok.span)),
+                _ => Ok(Spanned::new(Pattern::Var(s), tok.span)),
+            },
+            Token::LParen => {
+                let open = tok.span;
+                let (head, _) = self.expect_ident("constructor or `tuple` in pattern")?;
+                let mut args = Vec::new();
+                while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                    args.push(self.parse_pattern()?);
+                }
+                let close = self.expect_token(Token::RParen, "`)` to close pattern")?;
+                let span = open.merge(close);
+                if head == "tuple" {
+                    if args.len() < 2 {
+                        return Err(CompileError::new(
+                            "parse",
+                            "tuple pattern requires at least 2 sub-patterns",
+                            span,
+                        ));
+                    }
+                    Ok(Spanned::new(Pattern::Tuple(args), span))
+                } else {
+                    Ok(Spanned::new(Pattern::Ctor { name: head, args }, span))
+                }
+            }
+            other => Err(CompileError::new(
+                "parse",
+                format!("unexpected token `{other:?}` in pattern"),
+                tok.span,
+            )),
+        }
     }
 
     fn parse_let(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
