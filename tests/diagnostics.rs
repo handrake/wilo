@@ -241,3 +241,48 @@ fn rejects_rfc3_type_and_lowering_errors() {
     assert_eq!(err.stage, "type");
     assert!(err.message.contains("cannot redefine built-in"));
 }
+
+#[test]
+fn rejects_rfc5_invalid_types_and_redefinition() {
+    // Float-only math rejected on integers
+    let err = compile_to_wat("(defn main [] (let [_ (sqrt 4)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (let [_ (floor 4i32)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Integer-only bitwise ops rejected on floats
+    let err = compile_to_wat("(defn main [] (let [_ (bit-and 1.0 2.0)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (let [_ (popcnt 1.5)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Concrete conversion rejects wrong input width
+    let err = compile_to_wat("(defn main [] (let [_ (i64->f64 1i32)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (let [_ (i32->char 65i64)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Num ops reject non-numeric types
+    let err = compile_to_wat("(defn main [] (let [_ (abs true)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Cannot redefine RFC-5 built-ins via defn or defmacro
+    for name in ["sqrt", "bit-and", "i64->f64", "i32->char", "popcnt"] {
+        let src = format!("(defn {name} [x] x) (defn main [] nil)");
+        let err = compile_to_wat(&src).unwrap_err();
+        assert_eq!(err.stage, "type");
+        assert!(err.message.contains("cannot redefine built-in"));
+
+        let macro_src = format!("(defmacro {name} [x] x) (defn main [] nil)");
+        let err = compile_to_wat(&macro_src).unwrap_err();
+        assert_eq!(err.stage, "macro");
+        assert!(
+            err.message.contains("collides with built-in"),
+            "unexpected error for {name}: {}",
+            err.message
+        );
+    }
+}

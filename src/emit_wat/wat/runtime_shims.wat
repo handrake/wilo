@@ -74,3 +74,30 @@
       (i64.const 1)
       (i32.const 16)))
     (i64.load (i32.const 16)))
+
+  (func $i32_to_char (param $c i32) (result i32)
+    (if (i32.or
+          (i32.gt_u (local.get $c) (i32.const 1114111))
+          (i32.and
+            (i32.ge_u (local.get $c) (i32.const 55296))
+            (i32.le_u (local.get $c) (i32.const 57343))))
+      (then (unreachable)))
+    (local.get $c))
+
+  (func $i32_abs (param $x i32) (result i32)
+    (select (i32.sub (i32.const 0) (local.get $x)) (local.get $x) (i32.lt_s (local.get $x) (i32.const 0))))
+
+  (func $i64_abs (param $x i64) (result i64)
+    (select (i64.sub (i64.const 0) (local.get $x)) (local.get $x) (i64.lt_s (local.get $x) (i64.const 0))))
+
+  (func $i32_min (param $a i32) (param $b i32) (result i32)
+    (select (local.get $a) (local.get $b) (i32.lt_s (local.get $a) (local.get $b))))
+
+  (func $i32_max (param $a i32) (param $b i32) (result i32)
+    (select (local.get $a) (local.get $b) (i32.gt_s (local.get $a) (local.get $b))))
+
+  (func $i64_min (param $a i64) (param $b i64) (result i64)
+    (select (local.get $a) (local.get $b) (i64.lt_s (local.get $a) (local.get $b))))
+
+  (func $i64_max (param $a i64) (param $b i64) (result i64)
+    (select (local.get $a) (local.get $b) (i64.gt_s (local.get $a) (local.get $b))))

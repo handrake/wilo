@@ -1,0 +1,51 @@
+;; Computer Language Benchmarks Game: Spectral-Norm (N = 250)
+;; Exercises immutable `(array f64)`, `i64->f64`, `sqrt`, and `abs`.
+
+(defn eval-a [^i64 i ^i64 j] -> f64
+  (let [s (+ i j)]
+    (/ 1.0 (i64->f64 (+ (+ (/ (* s (+ s 1)) 2) i) 1)))))
+
+(defn multiply-av [^i64 n ^(array f64) v] -> (array f64)
+  (array-init n
+    (fn [^i64 i] -> f64
+      (letrec [loop (fn [^i64 j ^f64 acc] -> f64
+                      (if (= j n)
+                        acc
+                        (loop (+ j 1) (+ acc (* (eval-a i j) (array-get v j))))))]
+        (loop 0 0.0)))))
+
+(defn multiply-atv [^i64 n ^(array f64) v] -> (array f64)
+  (array-init n
+    (fn [^i64 i] -> f64
+      (letrec [loop (fn [^i64 j ^f64 acc] -> f64
+                      (if (= j n)
+                        acc
+                        (loop (+ j 1) (+ acc (* (eval-a j i) (array-get v j))))))]
+        (loop 0 0.0)))))
+
+(defn multiply-at-av [^i64 n ^(array f64) v] -> (array f64)
+  (multiply-atv n (multiply-av n v)))
+
+(defn dot [^i64 n ^(array f64) a ^(array f64) b] -> f64
+  (letrec [loop (fn [^i64 i ^f64 acc] -> f64
+                  (if (= i n)
+                    acc
+                    (loop (+ i 1) (+ acc (* (array-get a i) (array-get b i))))))]
+    (loop 0 0.0)))
+
+(defn spectral-norm [^i64 n] -> f64
+  (let [u0 (array-init n (fn [^i64 _] -> f64 1.0))
+        v0 (array-init n (fn [^i64 _] -> f64 0.0))]
+    (letrec [iter (fn [^i64 k ^(array f64) u ^(array f64) v] -> f64
+                    (if (= k 0)
+                      (sqrt (/ (dot n u v) (dot n v v)))
+                      (let [nv (multiply-at-av n u)
+                            nu (multiply-at-av n nv)]
+                        (iter (- k 1) nu nv))))]
+      (iter 10 u0 v0))))
+
+(defn main []
+  (bench-run "tests/spectral_norm"
+    (fn []
+      (let [res (spectral-norm 250)]
+        (assert (< (abs (- res 1.2742238666431716)) 0.000000001))))))

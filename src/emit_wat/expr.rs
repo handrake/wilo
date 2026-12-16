@@ -665,6 +665,126 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 self.out.push_str("i32.eqz\n");
             }
+            Builtin::CharToI32 => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+            }
+            Builtin::I32ToChar => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $i32_to_char").unwrap();
+            }
+            Builtin::I32ToI64
+            | Builtin::I32ToI64U
+            | Builtin::I64ToI32
+            | Builtin::I32ToF32
+            | Builtin::I32ToF64
+            | Builtin::I64ToF32
+            | Builtin::I64ToF64
+            | Builtin::F32ToF64
+            | Builtin::F64ToF32
+            | Builtin::F32ToI32
+            | Builtin::F32ToI64
+            | Builtin::F64ToI32
+            | Builtin::F64ToI64 => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                let instr = match builtin {
+                    Builtin::I32ToI64 => "i64.extend_i32_s",
+                    Builtin::I32ToI64U => "i64.extend_i32_u",
+                    Builtin::I64ToI32 => "i32.wrap_i64",
+                    Builtin::I32ToF32 => "f32.convert_i32_s",
+                    Builtin::I32ToF64 => "f64.convert_i32_s",
+                    Builtin::I64ToF32 => "f32.convert_i64_s",
+                    Builtin::I64ToF64 => "f64.convert_i64_s",
+                    Builtin::F32ToF64 => "f64.promote_f32",
+                    Builtin::F64ToF32 => "f32.demote_f64",
+                    Builtin::F32ToI32 => "i32.trunc_sat_f32_s",
+                    Builtin::F32ToI64 => "i64.trunc_sat_f32_s",
+                    Builtin::F64ToI32 => "i32.trunc_sat_f64_s",
+                    Builtin::F64ToI64 => "i64.trunc_sat_f64_s",
+                    _ => unreachable!(),
+                };
+                self.indent(indent);
+                writeln!(self.out, "{instr}").unwrap();
+            }
+            Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Trunc | Builtin::Nearest => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                let instr = match (builtin, operand_ty) {
+                    (Builtin::Sqrt, ConcreteType::F32) => "f32.sqrt",
+                    (Builtin::Sqrt, ConcreteType::F64) => "f64.sqrt",
+                    (Builtin::Floor, ConcreteType::F32) => "f32.floor",
+                    (Builtin::Floor, ConcreteType::F64) => "f64.floor",
+                    (Builtin::Ceil, ConcreteType::F32) => "f32.ceil",
+                    (Builtin::Ceil, ConcreteType::F64) => "f64.ceil",
+                    (Builtin::Trunc, ConcreteType::F32) => "f32.trunc",
+                    (Builtin::Trunc, ConcreteType::F64) => "f64.trunc",
+                    (Builtin::Nearest, ConcreteType::F32) => "f32.nearest",
+                    (Builtin::Nearest, ConcreteType::F64) => "f64.nearest",
+                    _ => unreachable!("invalid operand type for {builtin:?}: {operand_ty}"),
+                };
+                self.indent(indent);
+                writeln!(self.out, "{instr}").unwrap();
+            }
+            Builtin::Abs => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                match operand_ty {
+                    ConcreteType::I32 => writeln!(self.out, "{op} $i32_abs").unwrap(),
+                    ConcreteType::I64 => writeln!(self.out, "{op} $i64_abs").unwrap(),
+                    ConcreteType::F32 => self.out.push_str("f32.abs\n"),
+                    ConcreteType::F64 => self.out.push_str("f64.abs\n"),
+                    _ => unreachable!("invalid operand type for abs: {operand_ty}"),
+                }
+            }
+            Builtin::Min | Builtin::Max
+                if matches!(operand_ty, ConcreteType::I32 | ConcreteType::I64) =>
+            {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                let helper = match (builtin, operand_ty) {
+                    (Builtin::Min, ConcreteType::I32) => "$i32_min",
+                    (Builtin::Max, ConcreteType::I32) => "$i32_max",
+                    (Builtin::Min, ConcreteType::I64) => "$i64_min",
+                    (Builtin::Max, ConcreteType::I64) => "$i64_max",
+                    _ => unreachable!(),
+                };
+                writeln!(self.out, "{op} {helper}").unwrap();
+            }
+            Builtin::BitNot => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                match operand_ty {
+                    ConcreteType::I32 => {
+                        self.indent(indent);
+                        self.out.push_str("i32.const -1\n");
+                        self.indent(indent);
+                        self.out.push_str("i32.xor\n");
+                    }
+                    ConcreteType::I64 => {
+                        self.indent(indent);
+                        self.out.push_str("i64.const -1\n");
+                        self.indent(indent);
+                        self.out.push_str("i64.xor\n");
+                    }
+                    _ => unreachable!("invalid operand type for bit-not: {operand_ty}"),
+                }
+            }
+            Builtin::Clz | Builtin::Ctz | Builtin::Popcnt => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                let instr = match (builtin, operand_ty) {
+                    (Builtin::Clz, ConcreteType::I32) => "i32.clz",
+                    (Builtin::Clz, ConcreteType::I64) => "i64.clz",
+                    (Builtin::Ctz, ConcreteType::I32) => "i32.ctz",
+                    (Builtin::Ctz, ConcreteType::I64) => "i64.ctz",
+                    (Builtin::Popcnt, ConcreteType::I32) => "i32.popcnt",
+                    (Builtin::Popcnt, ConcreteType::I64) => "i64.popcnt",
+                    _ => unreachable!("invalid operand type for {builtin:?}: {operand_ty}"),
+                };
+                self.indent(indent);
+                writeln!(self.out, "{instr}").unwrap();
+            }
             Builtin::Neg => match operand_ty {
                 ConcreteType::I32 => {
                     self.indent(indent);
@@ -763,6 +883,28 @@ impl<'a> WatEmitter<'a> {
                     (Builtin::Ge, ConcreteType::I64) => "i64.ge_s",
                     (Builtin::Ge, ConcreteType::F32) => "f32.ge",
                     (Builtin::Ge, ConcreteType::F64) => "f64.ge",
+
+                    (Builtin::Min, ConcreteType::F32) => "f32.min",
+                    (Builtin::Min, ConcreteType::F64) => "f64.min",
+                    (Builtin::Max, ConcreteType::F32) => "f32.max",
+                    (Builtin::Max, ConcreteType::F64) => "f64.max",
+
+                    (Builtin::BitAnd, ConcreteType::I32) => "i32.and",
+                    (Builtin::BitAnd, ConcreteType::I64) => "i64.and",
+                    (Builtin::BitOr, ConcreteType::I32) => "i32.or",
+                    (Builtin::BitOr, ConcreteType::I64) => "i64.or",
+                    (Builtin::BitXor, ConcreteType::I32) => "i32.xor",
+                    (Builtin::BitXor, ConcreteType::I64) => "i64.xor",
+                    (Builtin::Shl, ConcreteType::I32) => "i32.shl",
+                    (Builtin::Shl, ConcreteType::I64) => "i64.shl",
+                    (Builtin::ShrU, ConcreteType::I32) => "i32.shr_u",
+                    (Builtin::ShrU, ConcreteType::I64) => "i64.shr_u",
+                    (Builtin::ShrS, ConcreteType::I32) => "i32.shr_s",
+                    (Builtin::ShrS, ConcreteType::I64) => "i64.shr_s",
+                    (Builtin::Rotl, ConcreteType::I32) => "i32.rotl",
+                    (Builtin::Rotl, ConcreteType::I64) => "i64.rotl",
+                    (Builtin::Rotr, ConcreteType::I32) => "i32.rotr",
+                    (Builtin::Rotr, ConcreteType::I64) => "i64.rotr",
 
                     _ => unreachable!("unsupported builtin {builtin:?} for {operand_ty}"),
                 };

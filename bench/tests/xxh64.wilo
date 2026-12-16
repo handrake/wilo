@@ -1,0 +1,93 @@
+;; xxHash64 (official 64-bit hash specification) benchmark
+;; Exercises `str-byte-at`, `i32->i64-u`, `bit-or`, `bit-xor`, `shl`, `shr-u`, and `rotl`.
+
+(defn byte-u64 [^str s ^i64 idx] -> i64
+  (i32->i64-u (str-byte-at s idx)))
+
+(defn read-u32-le [^str s ^i64 off] -> i64
+  (bit-or (bit-or (byte-u64 s off)
+                  (shl (byte-u64 s (+ off 1)) 8))
+          (bit-or (shl (byte-u64 s (+ off 2)) 16)
+                  (shl (byte-u64 s (+ off 3)) 24))))
+
+(defn read-u64-le [^str s ^i64 off] -> i64
+  (bit-or (read-u32-le s off)
+          (shl (read-u32-le s (+ off 4)) 32)))
+
+(defn xxh64-round [^i64 acc ^i64 inp] -> i64
+  (* (rotl (+ acc (* inp -4417276706812531889)) 31) -7046029288634856825))
+
+(defn xxh64-merge [^i64 acc ^i64 val] -> i64
+  (+ (* (bit-xor acc (xxh64-round 0 val)) -7046029288634856825) -8796714831421723037))
+
+(defn xxh64-avalanche [^i64 h] -> i64
+  (let [h1 (* (bit-xor h (shr-u h 33)) -4417276706812531889)
+        h2 (* (bit-xor h1 (shr-u h1 29)) 1609587929392839161)]
+    (bit-xor h2 (shr-u h2 32))))
+
+(defn xxh64-tail-bytes [^str s ^i64 n ^i64 p ^i64 h] -> i64
+  (if (< p n)
+    (let [nh (+ (* (rotl (bit-xor h (* (byte-u64 s p) 2870177450012600261)) 11)
+                   -7046029288634856825)
+                0)]
+      (xxh64-tail-bytes s n (+ p 1) nh))
+    (xxh64-avalanche h)))
+
+(defn xxh64-tail-u32 [^str s ^i64 n ^i64 p ^i64 h] -> i64
+  (if (<= (+ p 4) n)
+    (let [nh (+ (* (rotl (bit-xor h (* (read-u32-le s p) -7046029288634856825)) 23)
+                   -4417276706812531889)
+                1609587929392839161)]
+      (xxh64-tail-u32 s n (+ p 4) nh))
+    (xxh64-tail-bytes s n p h)))
+
+(defn xxh64-tail-u64 [^str s ^i64 n ^i64 p ^i64 h] -> i64
+  (if (<= (+ p 8) n)
+    (let [k1 (xxh64-round 0 (read-u64-le s p))
+          nh (+ (* (rotl (bit-xor h k1) 27) -7046029288634856825) -8796714831421723037)]
+      (xxh64-tail-u64 s n (+ p 8) nh))
+    (xxh64-tail-u32 s n p h)))
+
+(defn xxh64-stripes [^str s ^i64 n ^i64 limit ^i64 p ^i64 v1 ^i64 v2 ^i64 v3 ^i64 v4] -> i64
+  (if (<= p limit)
+    (xxh64-stripes s n limit (+ p 32)
+      (xxh64-round v1 (read-u64-le s p))
+      (xxh64-round v2 (read-u64-le s (+ p 8)))
+      (xxh64-round v3 (read-u64-le s (+ p 16)))
+      (xxh64-round v4 (read-u64-le s (+ p 24))))
+    (let [h0 (+ (+ (rotl v1 1) (rotl v2 7)) (+ (rotl v3 12) (rotl v4 18)))
+          h1 (xxh64-merge h0 v1)
+          h2 (xxh64-merge h1 v2)
+          h3 (xxh64-merge h2 v3)
+          h4 (+ (xxh64-merge h3 v4) n)]
+      (xxh64-tail-u64 s n p h4))))
+
+(defn xxh64 [^str s ^i64 seed] -> i64
+  (let [n (str-len s)]
+    (if (>= n 32)
+      (xxh64-stripes s n (- n 32) 0
+        (+ (+ seed -7046029288634856825) -4417276706812531889)
+        (+ seed -4417276706812531889)
+        seed
+        (- seed -7046029288634856825))
+      (xxh64-tail-u64 s n 0 (+ (+ seed 2870177450012600261) n)))))
+
+(defn build-payload [] -> str
+  (let [unit "The quick brown fox jumps over the lazy dog! "
+        u2 (str-concat unit unit)
+        u4 (str-concat u2 u2)
+        u8 (str-concat u4 u4)]
+    (str-concat u8 "0123456789abcdef")))
+
+(defn main []
+  (let [payload (build-payload)]
+    ;; Sanity check official xxHash64 test vectors
+    (assert (= (xxh64 "" 0) -1205034819632174695))
+    (assert (= (xxh64 "The quick brown fox jumps over the lazy dog" 0) 802816344064684476))
+    (bench-run "tests/xxh64"
+      (fn []
+        (letrec [loop (fn [^i64 i ^i64 h] -> i64
+                        (if (= i 2000)
+                          h
+                          (loop (+ i 1) (xxh64 payload h))))]
+          (assert (= (loop 0 0) -1479080777995779082)))))))

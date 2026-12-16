@@ -433,3 +433,256 @@ fn print_char_encodes_utf8_1_to_4_bytes() {
         assert_eq!(stdout, expected);
     }
 }
+
+#[test]
+fn rfc5_numeric_and_char_conversions() {
+    let src = r#"
+        (defn main []
+          ;; Integer width & signedness conversions
+          (assert (= (i32->i64 -1i32) -1))
+          (assert (= (i32->i64 42i32) 42))
+          (assert (= (i32->i64-u -1i32) 4294967295))
+          (assert (= (i32->i64-u 255i32) 255))
+          (assert (= (i64->i32 4294967296) 0i32))
+          (assert (= (i64->i32 4294967295) -1i32))
+          (assert (= (i64->i32 -5) -5i32))
+
+          ;; Integer <-> float conversions
+          (assert (= (i32->f32 -7i32) -7.0f32))
+          (assert (= (i32->f64 123456i32) 123456.0))
+          (assert (= (i64->f32 1024) 1024.0f32))
+          (assert (= (i64->f64 -9007199254740991) -9007199254740991.0))
+
+          ;; Float <-> float conversions
+          (assert (= (f32->f64 1.5f32) 1.5))
+          (assert (= (f64->f32 -3.25) -3.25f32))
+
+          ;; Saturating float -> integer conversions
+          (assert (= (f32->i32 3.9f32) 3i32))
+          (assert (= (f32->i32 -3.9f32) -3i32))
+          (assert (= (f32->i64 100.75f32) 100))
+          (assert (= (f64->i32 -42.9) -42i32))
+          (assert (= (f64->i64 9999999999.9) 9999999999))
+          ;; NaN saturates to 0, +Inf/-Inf saturate to MAX/MIN without trapping
+          (let [nan64 (/ 0.0 0.0)
+                inf64 (/ 1.0 0.0)
+                ninf64 (/ -1.0 0.0)
+                nan32 (/ 0.0f32 0.0f32)
+                inf32 (/ 1.0f32 0.0f32)
+                ninf32 (/ -1.0f32 0.0f32)]
+            (assert (= (f64->i32 nan64) 0i32))
+            (assert (= (f64->i64 nan64) 0))
+            (assert (= (f32->i32 nan32) 0i32))
+            (assert (= (f32->i64 nan32) 0))
+            (assert (= (f64->i32 inf64) 2147483647i32))
+            (assert (= (f64->i32 ninf64) -2147483648i32))
+            (assert (= (f64->i64 inf64) 9223372036854775807))
+            (assert (= (f64->i64 ninf64) -9223372036854775808))
+            (assert (= (f32->i32 inf32) 2147483647i32))
+            (assert (= (f32->i32 ninf32) -2147483648i32))
+            (assert (= (f32->i64 inf32) 9223372036854775807))
+            (assert (= (f32->i64 ninf32) -9223372036854775808)))
+
+          ;; Char <-> i32 conversions (ASCII + multibyte Unicode)
+          (assert (= (char->i32 \A) 65i32))
+          (assert (= (char->i32 \한) 54620i32))
+          (assert (= (char->i32 \🚀) 128640i32))
+          (assert (= (i32->char 65i32) \A))
+          (assert (= (char->i32 (i32->char 0i32)) 0i32))
+          (assert (= (char->i32 (i32->char 55295i32)) 55295i32))
+          (assert (= (char->i32 (i32->char 57344i32)) 57344i32))
+          (assert (= (char->i32 (i32->char 1114111i32)) 1114111i32))
+          (assert (= (i32->char 128640i32) \🚀))
+          (print-char (i32->char 65i32))
+          (print-char (i32->char 128640i32)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile RFC-5 conversions");
+    assert!(wat.contains("i64.extend_i32_s"));
+    assert!(wat.contains("i64.extend_i32_u"));
+    assert!(wat.contains("i32.wrap_i64"));
+    assert!(wat.contains("i32.trunc_sat_f32_s"));
+    assert!(wat.contains("i64.trunc_sat_f32_s"));
+    assert!(wat.contains("i32.trunc_sat_f64_s"));
+    assert!(wat.contains("i64.trunc_sat_f64_s"));
+    assert!(wat.contains("call $i32_to_char"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "A🚀");
+    }
+}
+
+#[test]
+fn rfc5_i32_to_char_traps_on_invalid_unicode_scalars() {
+    for bad in ["-1i32", "55296i32", "57343i32", "1114112i32"] {
+        let src = format!(
+            r#"
+            (defn main []
+              (let [_ (i32->char {bad})] nil))
+            "#
+        );
+        let wat = compile_to_wat(&src).expect("compile invalid i32->char");
+        if let Some(out) = run_wat_output_if_wasmtime(&wat) {
+            assert!(
+                !out.status.success(),
+                "expected i32->char {bad} to trap in wasmtime"
+            );
+        }
+    }
+}
+
+#[test]
+fn rfc5_wasm_math_operations() {
+    let src = r#"
+        (defn main []
+          ;; Float-only ops on f64
+          (assert (= (sqrt 9.0) 3.0))
+          (assert (= (floor 2.7) 2.0))
+          (assert (= (floor -2.3) -3.0))
+          (assert (= (ceil 2.3) 3.0))
+          (assert (= (ceil -2.7) -2.0))
+          (assert (= (trunc 2.9) 2.0))
+          (assert (= (trunc -2.9) -2.0))
+          (assert (= (nearest 2.5) 2.0))
+          (assert (= (nearest 3.5) 4.0))
+
+          ;; Float-only ops on f32
+          (assert (= (sqrt 16.0f32) 4.0f32))
+          (assert (= (floor -1.2f32) -2.0f32))
+          (assert (= (ceil 1.2f32) 2.0f32))
+          (assert (= (trunc -3.8f32) -3.0f32))
+          (assert (= (nearest 2.5f32) 2.0f32))
+
+          ;; Num ops (abs, min, max) across all 4 numeric types
+          (assert (= (abs -42i32) 42i32))
+          (assert (= (abs 42i32) 42i32))
+          (assert (= (abs -9999999999) 9999999999))
+          (assert (= (abs 0) 0))
+          (assert (= (abs -3.5f32) 3.5f32))
+          (assert (= (abs -7.25) 7.25))
+
+          (assert (= (min -5i32 3i32) -5i32))
+          (assert (= (max -5i32 3i32) 3i32))
+          (assert (= (min 100 -200) -200))
+          (assert (= (max 100 -200) 100))
+          (assert (= (min 1.5f32 -2.5f32) -2.5f32))
+          (assert (= (max 1.5f32 -2.5f32) 1.5f32))
+          (assert (= (min 10.25 10.5) 10.25))
+          (assert (= (max 10.25 10.5) 10.5))
+
+          (print-char \M))
+    "#;
+    let wat = compile_to_wat(src).expect("compile RFC-5 math");
+    assert!(wat.contains("f64.sqrt"));
+    assert!(wat.contains("f32.sqrt"));
+    assert!(wat.contains("f64.floor"));
+    assert!(wat.contains("f64.ceil"));
+    assert!(wat.contains("f64.trunc"));
+    assert!(wat.contains("f64.nearest"));
+    assert!(wat.contains("f64.abs"));
+    assert!(wat.contains("f32.min"));
+    assert!(wat.contains("f64.max"));
+    assert!(wat.contains("call $i32_abs"));
+    assert!(wat.contains("call $i64_abs"));
+    assert!(wat.contains("call $i32_min"));
+    assert!(wat.contains("call $i64_max"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "M");
+    }
+}
+
+#[test]
+fn rfc5_bitwise_and_bit_counting_operations() {
+    let src = r#"
+        (defn main []
+          ;; i64 bitwise ops
+          (assert (= (bit-and 240 15) 0))
+          (assert (= (bit-and 255 42) 42))
+          (assert (= (bit-or 240 15) 255))
+          (assert (= (bit-xor 255 170) 85))
+          (assert (= (bit-not 0) -1))
+          (assert (= (bit-not -1) 0))
+          (assert (= (bit-not 42) -43))
+          (assert (= (shl 1 10) 1024))
+          (assert (= (shr-u -1 60) 15))
+          (assert (= (shr-s -1 60) -1))
+          (assert (= (shr-s -16 2) -4))
+          (assert (= (rotr (rotl 305419896 17) 17) 305419896))
+          (assert (= (rotl 1 63) -9223372036854775808))
+          (assert (= (rotr 1 1) -9223372036854775808))
+          (assert (= (clz 0) 64))
+          (assert (= (clz 1) 63))
+          (assert (= (clz -1) 0))
+          (assert (= (ctz 0) 64))
+          (assert (= (ctz 8) 3))
+          (assert (= (popcnt 0) 0))
+          (assert (= (popcnt 255) 8))
+          (assert (= (popcnt -1) 64))
+
+          ;; i32 bitwise ops
+          (assert (= (bit-and 255i32 15i32) 15i32))
+          (assert (= (bit-or 240i32 15i32) 255i32))
+          (assert (= (bit-xor 15i32 10i32) 5i32))
+          (assert (= (bit-not 0i32) -1i32))
+          (assert (= (shl 1i32 8i32) 256i32))
+          (assert (= (shr-u -1i32 28i32) 15i32))
+          (assert (= (shr-s -16i32 2i32) -4i32))
+          (assert (= (rotr (rotl 305419896i32 13i32) 13i32) 305419896i32))
+          (assert (= (clz 0i32) 32i32))
+          (assert (= (clz 1i32) 31i32))
+          (assert (= (ctz 16i32) 4i32))
+          (assert (= (popcnt -1i32) 32i32))
+
+          (print-char \B))
+    "#;
+    let wat = compile_to_wat(src).expect("compile RFC-5 bitwise");
+    assert!(wat.contains("i64.and"));
+    assert!(wat.contains("i64.or"));
+    assert!(wat.contains("i64.xor"));
+    assert!(wat.contains("i64.shl"));
+    assert!(wat.contains("i64.shr_u"));
+    assert!(wat.contains("i64.shr_s"));
+    assert!(wat.contains("i64.rotl"));
+    assert!(wat.contains("i64.rotr"));
+    assert!(wat.contains("i64.clz"));
+    assert!(wat.contains("i64.ctz"));
+    assert!(wat.contains("i64.popcnt"));
+    assert!(wat.contains("i32.and"));
+    assert!(wat.contains("i32.rotl"));
+    assert!(wat.contains("i32.popcnt"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "B");
+    }
+}
+
+#[test]
+fn rfc5_first_class_wrappers_and_tail_calls() {
+    let src = r#"
+        (defn apply1 [f x] (f x))
+        (defn apply2 [f a b] (f a b))
+
+        ;; Tail-call through runtime shims (abs, min, i32->char)
+        (defn tail-abs [^i64 x] -> i64 (abs x))
+        (defn tail-min [^i64 a ^i64 b] -> i64 (min a b))
+        (defn tail-to-char [^i32 c] -> char (i32->char c))
+
+        (defn main []
+          (assert (= (apply1 sqrt 25.0) 5.0))
+          (assert (= (apply1 i32->i64-u -1i32) 4294967295))
+          (assert (= (apply1 popcnt 255) 8))
+          (assert (= (apply2 bit-xor 255 15) 240))
+          (assert (= (apply2 max 10 25) 25))
+          (assert (= (tail-abs -99) 99))
+          (assert (= (tail-min 7 3) 3))
+          (print-char (tail-to-char 75i32)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile RFC-5 first-class and tail calls");
+    assert!(wat.contains("return_call $i64_abs"));
+    assert!(wat.contains("return_call $i64_min"));
+    assert!(wat.contains("return_call $i32_to_char"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "K");
+    }
+}
