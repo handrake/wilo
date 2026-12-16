@@ -1,0 +1,159 @@
+;; Computer Language Benchmarks Game: N-Body simulation (5 planets, 50,000 steps)
+;; Exercises immutable WasmGC records, f64 arithmetic, `sqrt`, and `abs`.
+
+(defrecord Body
+  [^f64 x ^f64 y ^f64 z
+   ^f64 vx ^f64 vy ^f64 vz
+   ^f64 mass])
+
+(defrecord System
+  [^Body b0 ^Body b1 ^Body b2 ^Body b3 ^Body b4])
+
+(defrecord Pair
+  [^Body a ^Body b])
+
+(defn init-system [] -> System
+  (let [pi 3.141592653589793
+        solar-mass (* (* 4.0 pi) pi)
+        days-per-year 365.24
+        b1 (Body 4.84143144246472090
+                 -1.16032004402742839
+                 -0.103622044471123109
+                 (* 0.00166007664274403694 days-per-year)
+                 (* 0.00769901118419740425 days-per-year)
+                 (* -0.0000690460016972063023 days-per-year)
+                 (* 0.000954791938424326609 solar-mass))
+        b2 (Body 8.34336671824457987
+                 4.12479856412430479
+                 -0.403523417114321381
+                 (* -0.00276742510726862411 days-per-year)
+                 (* 0.00499852801234917238 days-per-year)
+                 (* 0.0000230417297573763929 days-per-year)
+                 (* 0.000285885980666130812 solar-mass))
+        b3 (Body 12.8943695621391310
+                 -15.1111514016986312
+                 -0.223307578892655734
+                 (* 0.00296460137564761618 days-per-year)
+                 (* 0.00237847173959480950 days-per-year)
+                 (* -0.0000296589568540237556 days-per-year)
+                 (* 0.0000436624404335156298 solar-mass))
+        b4 (Body 15.3796971148509165
+                 -25.9193146099879641
+                 0.179258772950371181
+                 (* 0.00268067772490389322 days-per-year)
+                 (* 0.00162824170038242295 days-per-year)
+                 (* -0.0000951592254519715870 days-per-year)
+                 (* 0.0000515138902046611451 solar-mass))
+        px (+ (+ (* (get b1 vx) (get b1 mass))
+                 (* (get b2 vx) (get b2 mass)))
+              (+ (* (get b3 vx) (get b3 mass))
+                 (* (get b4 vx) (get b4 mass))))
+        py (+ (+ (* (get b1 vy) (get b1 mass))
+                 (* (get b2 vy) (get b2 mass)))
+              (+ (* (get b3 vy) (get b3 mass))
+                 (* (get b4 vy) (get b4 mass))))
+        pz (+ (+ (* (get b1 vz) (get b1 mass))
+                 (* (get b2 vz) (get b2 mass)))
+              (+ (* (get b3 vz) (get b3 mass))
+                 (* (get b4 vz) (get b4 mass))))
+        sun (Body 0.0 0.0 0.0
+                  (/ (- px) solar-mass)
+                  (/ (- py) solar-mass)
+                  (/ (- pz) solar-mass)
+                  solar-mass)]
+    (System sun b1 b2 b3 b4)))
+
+(defn pair-potential [^Body a ^Body b] -> f64
+  (let [dx (- (get a x) (get b x))
+        dy (- (get a y) (get b y))
+        dz (- (get a z) (get b z))
+        dist (sqrt (+ (+ (* dx dx) (* dy dy)) (* dz dz)))]
+    (/ (* (get a mass) (get b mass)) dist)))
+
+(defn kinetic [^Body b] -> f64
+  (let [vx (get b vx)
+        vy (get b vy)
+        vz (get b vz)]
+    (* 0.5 (* (get b mass) (+ (+ (* vx vx) (* vy vy)) (* vz vz))))))
+
+(defn energy [^System s] -> f64
+  (let [b0 (get s b0)
+        b1 (get s b1)
+        b2 (get s b2)
+        b3 (get s b3)
+        b4 (get s b4)
+        ke (+ (+ (+ (kinetic b0) (kinetic b1))
+                 (+ (kinetic b2) (kinetic b3)))
+              (kinetic b4))
+        pe (+ (+ (+ (+ (pair-potential b0 b1) (pair-potential b0 b2))
+                    (+ (pair-potential b0 b3) (pair-potential b0 b4)))
+                 (+ (+ (pair-potential b1 b2) (pair-potential b1 b3))
+                    (+ (pair-potential b1 b4) (pair-potential b2 b3))))
+              (+ (pair-potential b2 b4) (pair-potential b3 b4)))]
+    (- ke pe)))
+
+(defn interact [^Body a ^Body b ^f64 dt] -> Pair
+  (let [dx (- (get a x) (get b x))
+        dy (- (get a y) (get b y))
+        dz (- (get a z) (get b z))
+        dsq (+ (+ (* dx dx) (* dy dy)) (* dz dz))
+        mag (/ dt (* dsq (sqrt dsq)))
+        am (get a mass)
+        bm (get b mass)
+        na (Body (get a x) (get a y) (get a z)
+                 (- (get a vx) (* (* dx bm) mag))
+                 (- (get a vy) (* (* dy bm) mag))
+                 (- (get a vz) (* (* dz bm) mag))
+                 am)
+        nb (Body (get b x) (get b y) (get b z)
+                 (+ (get b vx) (* (* dx am) mag))
+                 (+ (get b vy) (* (* dy am) mag))
+                 (+ (get b vz) (* (* dz am) mag))
+                 bm)]
+    (Pair na nb)))
+
+(defn move-body [^Body b ^f64 dt] -> Body
+  (let [vx (get b vx)
+        vy (get b vy)
+        vz (get b vz)]
+    (Body (+ (get b x) (* dt vx))
+          (+ (get b y) (* dt vy))
+          (+ (get b z) (* dt vz))
+          vx vy vz (get b mass))))
+
+(defn advance [^System s ^f64 dt] -> System
+  (let [p01 (interact (get s b0) (get s b1) dt)
+        p02 (interact (get p01 a) (get s b2) dt)
+        p03 (interact (get p02 a) (get s b3) dt)
+        p04 (interact (get p03 a) (get s b4) dt)
+        b0 (get p04 a)
+        p12 (interact (get p01 b) (get p02 b) dt)
+        p13 (interact (get p12 a) (get p03 b) dt)
+        p14 (interact (get p13 a) (get p04 b) dt)
+        b1 (get p14 a)
+        p23 (interact (get p12 b) (get p13 b) dt)
+        p24 (interact (get p23 a) (get p14 b) dt)
+        b2 (get p24 a)
+        p34 (interact (get p23 b) (get p24 b) dt)
+        b3 (get p34 a)
+        b4 (get p34 b)]
+    (System (move-body b0 dt)
+            (move-body b1 dt)
+            (move-body b2 dt)
+            (move-body b3 dt)
+            (move-body b4 dt))))
+
+(defn simulate [^System s ^i64 steps ^f64 dt] -> System
+  (if (= steps 0)
+    s
+    (simulate (advance s dt) (- steps 1) dt)))
+
+(defn main []
+  (bench-run "tests/n_body"
+    (fn []
+      (let [s0 (init-system)
+            e0 (energy s0)
+            s1 (simulate s0 50000 0.01)
+            e1 (energy s1)]
+        (assert (< (abs (- e0 -0.16907516382852447)) 0.000000001))
+        (assert (< (abs (- e1 -0.16907807065934344)) 0.000000001))))))

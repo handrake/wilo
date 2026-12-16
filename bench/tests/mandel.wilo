@@ -1,0 +1,44 @@
+;; Computer Language Benchmarks Game: Mandelbrot set (400 x 400, 50 iterations)
+;; Exercises f64 inner loops, `i64->f64`, and bitwise 8-pixel byte packing (`shl`, `bit-or`, `bit-xor`, `bit-and`).
+
+(defn mandel-pixel [^f64 cr ^f64 ci ^f64 zr ^f64 zi ^i64 iter] -> i64
+  (if (= iter 0)
+    1
+    (let [zr2 (* zr zr)
+          zi2 (* zi zi)
+          tr (+ (- zr2 zi2) cr)
+          ti (+ (* (* 2.0 zr) zi) ci)]
+      (if (> (+ (* tr tr) (* ti ti)) 4.0)
+        0
+        (mandel-pixel cr ci tr ti (- iter 1))))))
+
+(defn mix-byte [^i64 checksum ^i64 byte-val] -> i64
+  (bit-and (bit-xor (* checksum 31) byte-val) 9223372036854775807))
+
+(defn mandel-row [^i64 size ^f64 inv ^f64 ci ^i64 x ^i64 bit-acc ^i64 bit-num ^i64 checksum] -> i64
+  (if (= x size)
+    (if (> bit-num 0)
+      (mix-byte checksum (shl bit-acc (- 8 bit-num)))
+      checksum)
+    (let [cr (- (* (i64->f64 x) inv) 1.5)
+          inside (mandel-pixel cr ci 0.0 0.0 50)
+          next-acc (bit-or (shl bit-acc 1) inside)
+          next-num (+ bit-num 1)]
+      (if (= next-num 8)
+        (mandel-row size inv ci (+ x 1) 0 0 (mix-byte checksum next-acc))
+        (mandel-row size inv ci (+ x 1) next-acc next-num checksum)))))
+
+(defn mandel [^i64 size] -> i64
+  (let [inv (/ 2.0 (i64->f64 size))]
+    (letrec [rows (fn [^i64 y ^i64 checksum] -> i64
+                    (if (= y size)
+                      checksum
+                      (let [ci (- (* (i64->f64 y) inv) 1.0)
+                            next-cs (mandel-row size inv ci 0 0 0 checksum)]
+                        (rows (+ y 1) next-cs))))]
+      (rows 0 0))))
+
+(defn main []
+  (bench-run "tests/mandel"
+    (fn []
+      (assert (= (mandel 400) 7568902469662863145)))))
