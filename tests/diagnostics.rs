@@ -1,0 +1,243 @@
+use wilo::compile_to_wat;
+
+#[test]
+fn rejects_int_float_mismatch() {
+    let src = r#"
+        (defn main []
+          (let [x (+ 1 1.5)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("incompatible constraints"));
+}
+
+#[test]
+fn rejects_rem_on_float() {
+    let src = r#"
+        (defn main []
+          (let [x (% 1.5 2.0)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+}
+
+#[test]
+fn rejects_ord_on_bool() {
+    let src = r#"
+        (defn main []
+          (let [x (< true false)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+}
+
+#[test]
+fn rejects_infinite_type_occurs_check() {
+    let src = r#"
+        (defn bad [x] (x x))
+        (defn main [] nil)
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("infinite type"));
+}
+
+#[test]
+fn rejects_i32_overflow_literal() {
+    let src = r#"
+        (defn main []
+          (let [x (as i32 999999999999)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "lower");
+    assert!(err.message.contains("out of range for `i32`"));
+}
+
+#[test]
+fn rejects_ambiguous_type_variable() {
+    let src = r#"
+        (defn main []
+          (let [f (fn [x] x)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "lower");
+    assert!(err.message.contains("ambiguous type variable"));
+}
+
+#[test]
+fn rejects_wrong_main_signature() {
+    let src = r#"
+        (defn main [x] (+ x 1))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("`main` must have type"));
+}
+
+#[test]
+fn rejects_non_exhaustive_adt_match() {
+    let src = r#"
+        (deftype Option [a]
+          (None)
+          (Some a))
+
+        (defn main []
+          (match (Some 1)
+            [(Some _) nil]))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("non-exhaustive"));
+    assert!(err.message.contains("(None)"));
+}
+
+#[test]
+fn rejects_non_exhaustive_nested_bool_match() {
+    let src = r#"
+        (deftype Option [a]
+          (None)
+          (Some a))
+
+        (defn main []
+          (match (Some true)
+            [(Some true) nil]
+            [(None) nil]))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("non-exhaustive"));
+    assert!(err.message.contains("(Some false)"));
+}
+
+#[test]
+fn rejects_non_exhaustive_int_match() {
+    let src = r#"
+        (defn main []
+          (match 1
+            [0 nil]
+            [1 nil]))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("non-exhaustive"));
+}
+
+#[test]
+fn rejects_duplicate_pattern_binding() {
+    let src = r#"
+        (defn main []
+          (match (tuple 1 2)
+            [(tuple x x) nil]))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("duplicate pattern binding"));
+}
+
+#[test]
+fn rejects_tuple_index_out_of_bounds() {
+    let src = r#"
+        (defn main []
+          (let [x (get (tuple 1 2) 2)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("out of bounds"));
+}
+
+#[test]
+fn rejects_unknown_record_field() {
+    let src = r#"
+        (defrecord Point [^i64 x ^i64 y])
+        (defn main []
+          (let [z (get (Point 1 2) z)] nil))
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("has no field `z`"));
+}
+
+#[test]
+fn rejects_wrong_type_arg_arity() {
+    let src = r#"
+        (deftype Option [a] (None) (Some a))
+        (defn f [^(Option i64 bool) x] nil)
+        (defn main [] nil)
+    "#;
+    let err = compile_to_wat(src).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("expects 1 type argument"));
+}
+
+#[test]
+fn rejects_invalid_bench_builtin_types_and_redefinition() {
+    let err = compile_to_wat("(defn main [] (assert 1))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (let [t (clock-ns 1)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (print-i64 1.5))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn clock-ns [] 0) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+
+    let err = compile_to_wat("(defn assert [x] nil) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+
+    let err = compile_to_wat("(defn print-i64 [x] nil) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+}
+
+#[test]
+fn rejects_rfc3_type_and_lowering_errors() {
+    // Duplicate binding in letrec
+    let err =
+        compile_to_wat("(defn main [] (letrec [f (fn [x] x) f (fn [x] x)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("duplicate binding `f`"));
+
+    // str does not satisfy Num
+    let err = compile_to_wat(r#"(defn main [] (let [_ (+ "a" "b")] nil))"#).unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Non-exhaustive match on str
+    let err = compile_to_wat(r#"(defn main [] (match "a" ["a" nil]))"#).unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("non-exhaustive"));
+
+    // Heterogeneous array literal
+    let err = compile_to_wat(r#"(defn main [] (let [_ (array 1 "x")] nil))"#).unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Eq/Ord rejected on arrays
+    let err = compile_to_wat("(defn main [] (let [_ (= (array 1) (array 1))] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    // Unconstrained empty array rejected at lowering
+    let err = compile_to_wat("(defn main [] (let [_ (array)] nil))").unwrap_err();
+    assert_eq!(err.stage, "lower");
+    assert!(err.message.contains("ambiguous type variable"));
+
+    // Cannot redefine built-in types `str` or `array`
+    let err = compile_to_wat("(defrecord str [^i64 x]) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in type"));
+
+    let err = compile_to_wat("(deftype array (A)) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in type"));
+
+    // Cannot redefine new built-ins
+    let err = compile_to_wat("(defn str-len [x] x) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+
+    let err = compile_to_wat("(defn array-get [a i] i) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+}
