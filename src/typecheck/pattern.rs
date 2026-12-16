@@ -209,8 +209,22 @@ impl TypeChecker {
             return None;
         }
 
-        let ty0 = self.resolve_deep(&types[0]);
         let rest_tys = &types[1..];
+        // If column 0 is solely wildcards/variables, drop it without expanding
+        // constructors; this guarantees termination for direct and mutually
+        // recursive records and single-variant ADTs while still checking remaining columns.
+        if matrix.iter().all(|row| is_wildcard_like(&row[0])) {
+            let rest_matrix: Vec<Vec<TypedPattern>> =
+                matrix.iter().map(|row| row[1..].to_vec()).collect();
+            return self
+                .find_missing_pattern(rest_tys, &rest_matrix)
+                .map(|mut w| {
+                    w.insert(0, "_".to_string());
+                    w
+                });
+        }
+
+        let ty0 = self.resolve_deep(&types[0]);
 
         match &ty0 {
             Type::Prim(PrimType::Unit) => {

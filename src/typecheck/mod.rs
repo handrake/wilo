@@ -704,4 +704,64 @@ mod tests {
         assert_eq!(err.stage, "type");
         assert!(err.message.contains("infinite type"));
     }
+
+    #[test]
+    fn exhaustiveness_terminates_on_direct_and_mutually_recursive_records() {
+        // Direct recursive record: wildcard, variable, and constructor patterns
+        check(
+            r#"
+            (defrecord Loop [^Loop next])
+            (defn check-wild [^Loop x] (match x [_ nil]))
+            (defn check-var [^Loop x] (match x [y nil]))
+            (defn check-ctor [^Loop x] (match x [(Loop _) nil]))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("direct recursive record match must terminate cleanly");
+
+        // Mutually recursive records + single-variant recursive ADT
+        check(
+            r#"
+            (defrecord RecA [^RecB b])
+            (defrecord RecB [^RecA a])
+            (deftype Fix (In Fix))
+            (defn check-a [^RecA x] (match x [_ nil]))
+            (defn check-b [^RecB x] (match x [(RecB (RecA _)) nil]))
+            (defn check-fix [^Fix f] (match f [(In _) nil]))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("mutually recursive records and single-variant recursive ADT must terminate");
+
+        // Multi-column tuple with recursive record: exhaustive when other column is complete
+        check(
+            r#"
+            (defrecord Loop [^Loop next])
+            (defn check-ok [^Loop x ^bool b]
+              (match (tuple x b)
+                [(tuple _ true) 1]
+                [(tuple _ false) 2]))
+            (defn main [] nil)
+            "#,
+        )
+        .expect("complete multi-column match with recursive record must pass");
+
+        // Multi-column tuple with recursive record: missing pattern in another column still caught
+        let err = check(
+            r#"
+            (defrecord Loop [^Loop next])
+            (defn check-missing [^Loop x ^bool b]
+              (match (tuple x b)
+                [(tuple _ true) 1]))
+            (defn main [] nil)
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "type");
+        assert!(
+            err.message.contains("(tuple _ false)"),
+            "expected missing `(tuple _ false)`, got: {}",
+            err.message
+        );
+    }
 }
