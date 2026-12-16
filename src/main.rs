@@ -12,24 +12,29 @@ fn main() {
 
     match args[0].as_str() {
         "build" => {
-            let Some(input) = args.get(1) else {
-                eprintln!("error: `wilo build` requires an input file");
-                print_usage();
-                process::exit(1);
-            };
-            let output = if args.get(2).map(String::as_str) == Some("-o") {
-                match args.get(3) {
-                    Some(p) => Some(PathBuf::from(p)),
-                    None => {
+            let mut inputs: Vec<String> = Vec::new();
+            let mut output: Option<PathBuf> = None;
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "-o" {
+                    let Some(p) = args.get(i + 1) else {
                         eprintln!("error: `-o` requires an output path");
                         process::exit(1);
-                    }
+                    };
+                    output = Some(PathBuf::from(p));
+                    i += 2;
+                } else {
+                    inputs.push(args[i].clone());
+                    i += 1;
                 }
-            } else {
-                None
-            };
+            }
+            if inputs.is_empty() {
+                eprintln!("error: `wilo build` requires at least one input file");
+                print_usage();
+                process::exit(1);
+            }
 
-            let wat = compile_file(input);
+            let wat = compile_files(&inputs);
             match output {
                 Some(path) => {
                     if let Err(e) = fs::write(&path, &wat) {
@@ -41,12 +46,13 @@ fn main() {
             }
         }
         "run" => {
-            let Some(input) = args.get(1) else {
-                eprintln!("error: `wilo run` requires an input file");
+            let inputs: Vec<String> = args[1..].to_vec();
+            if inputs.is_empty() {
+                eprintln!("error: `wilo run` requires at least one input file");
                 print_usage();
                 process::exit(1);
-            };
-            let wat = compile_file(input);
+            }
+            let wat = compile_files(&inputs);
             let tmp = env::temp_dir().join(format!("wilo_run_{}.wat", process::id()));
             if let Err(e) = fs::write(&tmp, &wat) {
                 eprintln!("error: failed to write temporary WAT `{}`: {e}", tmp.display());
@@ -79,18 +85,26 @@ fn main() {
     }
 }
 
-fn compile_file(path: &str) -> String {
-    let source = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to read `{path}`: {e}");
-            process::exit(1);
-        }
-    };
-    match wilo::compile_to_wat(&source) {
+fn compile_files(paths: &[String]) -> String {
+    let mut loaded: Vec<(String, String)> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read `{path}`: {e}");
+                process::exit(1);
+            }
+        };
+        loaded.push((path.clone(), source));
+    }
+    let refs: Vec<(&str, &str)> = loaded
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    match wilo::compile_sources_to_wat(&refs) {
         Ok(wat) => wat,
         Err(err) => {
-            eprintln!("{}", err.format_with_source(path, &source));
+            eprintln!("{}", err.format());
             process::exit(1);
         }
     }
@@ -100,7 +114,7 @@ fn print_usage() {
     eprintln!(
         "wilo — statically typed Lisp-to-WasmGC compiler\n\n\
          USAGE:\n\
-         \x20 wilo build <file.wilo> [-o <out.wat>]   Compile to WAT (stdout if -o omitted)\n\
-         \x20 wilo run <file.wilo>                    Compile and execute via wasmtime"
+         \x20 wilo build <file.wilo>... [-o <out.wat>]   Compile one or more files to WAT (stdout if -o omitted)\n\
+         \x20 wilo run <file.wilo>...                    Compile and execute via wasmtime"
     );
 }

@@ -3,7 +3,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wilo::compile_to_wat;
+use wilo::{compile_sources_to_wat, compile_to_wat};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -15,7 +15,7 @@ fn has_wasmtime() -> bool {
         .unwrap_or(false)
 }
 
-fn run_wat_if_wasmtime(wat: &str) -> Option<String> {
+fn run_wat_output_if_wasmtime(wat: &str) -> Option<std::process::Output> {
     if !has_wasmtime() {
         return None;
     }
@@ -30,6 +30,11 @@ fn run_wat_if_wasmtime(wat: &str) -> Option<String> {
         .output()
         .expect("spawn wasmtime");
     let _ = fs::remove_file(&tmp);
+    Some(out)
+}
+
+fn run_wat_if_wasmtime(wat: &str) -> Option<String> {
+    let out = run_wat_output_if_wasmtime(wat)?;
     assert!(
         out.status.success(),
         "wasmtime failed:\nstderr: {}\nWAT:\n{wat}",
@@ -594,4 +599,196 @@ fn rejects_wrong_type_arg_arity() {
     let err = compile_to_wat(src).unwrap_err();
     assert_eq!(err.stage, "type");
     assert!(err.message.contains("expects 1 type argument"));
+}
+
+// --- Benchmark Runtime Primitives & Multi-File Compilation ---
+
+#[test]
+fn print_i64_edge_cases() {
+    let src = r#"
+        (defn main []
+          (print-i64 0)
+          (print-char \space)
+          (print-i64 42)
+          (print-char \space)
+          (print-i64 -7)
+          (print-char \space)
+          (print-i64 9223372036854775807)
+          (print-char \space)
+          (print-i64 -9223372036854775808)
+          (print-char \newline))
+    "#;
+    let wat = compile_to_wat(src).expect("compile print-i64");
+    assert!(wat.contains("call $print_i64"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(
+            stdout,
+            "0 42 -7 9223372036854775807 -9223372036854775808\n"
+        );
+    }
+}
+
+#[test]
+fn clock_ns_monotonic_and_assert_pass() {
+    let src = r#"
+        (defn spin [n acc]
+          (if (= n 0)
+            acc
+            (spin (- n 1) (+ acc n))))
+
+        (defn main []
+          (let [t0 (clock-ns)
+                s (spin 10000 0)
+                t1 (clock-ns)
+                dt (- t1 t0)]
+            (assert (= s 50005000))
+            (assert (>= t0 0))
+            (assert (>= dt 0))
+            (print-i64 s)
+            (print-char \newline)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile clock-ns & assert");
+    assert!(wat.contains("(import \"wasi_snapshot_preview1\" \"clock_time_get\""));
+    assert!(wat.contains("call $clock_ns"));
+    assert!(wat.contains("unreachable"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "50005000\n");
+    }
+}
+
+#[test]
+fn assert_false_traps_in_wasmtime() {
+    let src = r#"
+        (defn main []
+          (assert (= 1 2))
+          (print-char \X))
+    "#;
+    let wat = compile_to_wat(src).expect("compile failing assert");
+    if let Some(out) = run_wat_output_if_wasmtime(&wat) {
+        assert!(
+            !out.status.success(),
+            "expected `(assert (= 1 2))` to trap, but it succeeded"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "expected no stdout after trap, got {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unreachable"),
+            "expected unreachable trap in stderr, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn bench_builtins_first_class_and_tail_calls() {
+    let src = r#"
+        (defn read-clock []
+          (clock-ns))
+
+        (defn emit-num [n]
+          (print-i64 n))
+
+        (defn check-eq [a b]
+          (assert (= a b)))
+
+        (defn apply0 [f] (f))
+        (defn apply1 [f x] (f x))
+
+        (defn main []
+          (let [t0 (apply0 clock-ns)
+                t1 (read-clock)]
+            (apply1 assert (>= t1 t0))
+            (check-eq 7 7)
+            (apply1 print-i64 123)
+            (print-char \space)
+            (emit-num 456)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile first-class & tail-call bench builtins");
+    assert!(wat.contains("wrap_builtin_clock_ns"));
+    assert!(wat.contains("wrap_builtin_assert"));
+    assert!(wat.contains("wrap_builtin_print_i64"));
+    assert!(wat.contains("return_call $clock_ns"));
+    assert!(wat.contains("return_call $print_i64"));
+
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "123 456");
+    }
+}
+
+#[test]
+fn multi_file_compilation_and_error_attribution() {
+    let support = r#"
+        ;; shared benchmark helper (no trailing newline on purpose)
+        (defn run-checked [work expected]
+          (let [t0 (clock-ns)
+                res (work)
+                t1 (clock-ns)]
+            (assert (= res expected))
+            (assert (>= t1 t0))
+            (print-i64 res)))"#;
+
+    let bench = r#"
+        (defn fib [n]
+          (if (< n 2)
+            n
+            (+ (fib (- n 1)) (fib (- n 2)))))
+
+        (defn main []
+          (run-checked (fn [] (fib 10)) 55)
+          (print-char \newline))
+    "#;
+
+    let wat = compile_sources_to_wat(&[("bench_support.wilo", support), ("fib.wilo", bench)])
+        .expect("compile multi-file benchmark");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "55\n");
+    }
+
+    // Parse error in file 1 should attribute to file 1
+    let bad_parse = compile_sources_to_wat(&[
+        ("file1.wilo", "(defn broken [x"),
+        ("file2.wilo", "(defn main [] nil)"),
+    ])
+    .unwrap_err();
+    assert_eq!(bad_parse.filename, "file1.wilo");
+    assert_eq!(bad_parse.error.stage, "parse");
+
+    // Type error in file 2 should attribute to file 2 with local line numbers
+    let bad_type = compile_sources_to_wat(&[
+        ("file1.wilo", "(defn ok [x] (+ x 1))"),
+        ("file2.wilo", "\n(defn main []\n  (assert 42))"),
+    ])
+    .unwrap_err();
+    assert_eq!(bad_type.filename, "file2.wilo");
+    assert_eq!(bad_type.error.stage, "type");
+    assert!(bad_type.format().starts_with("file2.wilo:3:"));
+}
+
+#[test]
+fn rejects_invalid_bench_builtin_types_and_redefinition() {
+    let err = compile_to_wat("(defn main [] (assert 1))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (let [t (clock-ns 1)] nil))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn main [] (print-i64 1.5))").unwrap_err();
+    assert_eq!(err.stage, "type");
+
+    let err = compile_to_wat("(defn clock-ns [] 0) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+
+    let err = compile_to_wat("(defn assert [x] nil) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
+
+    let err = compile_to_wat("(defn print-i64 [x] nil) (defn main [] nil)").unwrap_err();
+    assert_eq!(err.stage, "type");
+    assert!(err.message.contains("cannot redefine built-in"));
 }
