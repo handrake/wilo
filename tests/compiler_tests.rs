@@ -50,7 +50,9 @@ fn rfc1_end_to_end_example() {
 
     // Verify WasmGC closure rec group & subtype emission
     assert!(wat.contains("(rec\n    (type $clo_0 (sub (struct (field $code (ref $fn_0)))))"));
-    assert!(wat.contains("(type $clo_sub_0 (sub final $clo_0 (struct (field $code (ref $fn_0)) (field $cap0 i64))))"));
+    assert!(wat.contains(
+        "(type $clo_sub_0 (sub final $clo_0 (struct (field $code (ref $fn_0)) (field $cap0 i64))))"
+    ));
     assert!(wat.contains("(elem declare func"));
     // Verify tail calls in print-stars and apply-twice
     assert!(wat.contains("return_call $f"));
@@ -622,10 +624,7 @@ fn print_i64_edge_cases() {
     assert!(wat.contains("call $print_i64"));
 
     if let Some(stdout) = run_wat_if_wasmtime(&wat) {
-        assert_eq!(
-            stdout,
-            "0 42 -7 9223372036854775807 -9223372036854775808\n"
-        );
+        assert_eq!(stdout, "0 42 -7 9223372036854775807 -9223372036854775808\n");
     }
 }
 

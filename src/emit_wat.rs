@@ -405,8 +405,12 @@ impl<'a> WatEmitter<'a> {
                 let end_label = format!("$m{match_id}");
                 self.indent(indent);
                 if let Some(res) = expr.wasm_ty {
-                    writeln!(self.out, "block {end_label} (result {})", format_val_type(res))
-                        .unwrap();
+                    writeln!(
+                        self.out,
+                        "block {end_label} (result {})",
+                        format_val_type(res)
+                    )
+                    .unwrap();
                 } else {
                     writeln!(self.out, "block {end_label}").unwrap();
                 }

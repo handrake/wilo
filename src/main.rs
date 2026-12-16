@@ -55,7 +55,10 @@ fn main() {
             let wat = compile_files(&inputs);
             let tmp = env::temp_dir().join(format!("wilo_run_{}.wat", process::id()));
             if let Err(e) = fs::write(&tmp, &wat) {
-                eprintln!("error: failed to write temporary WAT `{}`: {e}", tmp.display());
+                eprintln!(
+                    "error: failed to write temporary WAT `{}`: {e}",
+                    tmp.display()
+                );
                 process::exit(1);
             }
             let status = Command::new("wasmtime")

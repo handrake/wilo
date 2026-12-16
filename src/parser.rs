@@ -96,7 +96,9 @@ impl Parser {
                 _ => {
                     return Err(CompileError::new(
                         "parse",
-                        format!("expected top-level `defn`, `defrecord`, or `deftype`, found `{kw}`"),
+                        format!(
+                            "expected top-level `defn`, `defrecord`, or `deftype`, found `{kw}`"
+                        ),
                         kw_span,
                     ));
                 }
@@ -161,7 +163,10 @@ impl Parser {
 
     /// Look ahead past a `[...]` group to see if another `[` immediately follows.
     fn peek_has_second_bracket(&self) -> bool {
-        if !matches!(self.tokens.get(self.pos).map(|t| &t.node), Some(Token::LBracket)) {
+        if !matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LBracket)
+        ) {
             return false;
         }
         let mut idx = self.pos + 1;
@@ -574,7 +579,11 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> Result<Spanned<Pattern>, CompileError> {
         let tok = self.next().ok_or_else(|| {
-            CompileError::new("parse", "expected pattern, found end of input", self.eof_span())
+            CompileError::new(
+                "parse",
+                "expected pattern, found end of input",
+                self.eof_span(),
+            )
         })?;
         match tok.node {
             Token::Int(v, w) => Ok(Spanned::new(Pattern::IntLit(v, w), tok.span)),
@@ -652,7 +661,10 @@ impl Parser {
             ));
         }
         let close = self.expect_token(Token::RParen, "`)` to close `let`")?;
-        Ok(Spanned::new(Expr::Let { bindings, body }, open.merge(close)))
+        Ok(Spanned::new(
+            Expr::Let { bindings, body },
+            open.merge(close),
+        ))
     }
 
     fn parse_fn(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
@@ -856,12 +868,21 @@ mod tests {
             ("(defn main [] (match 1))", "at least one arm"),
             ("(defn main [] (match 1 [_]))", "at least one body"),
             ("(defn main [] (get x -1))", "must be non-negative"),
-            ("(defn main [] (defn inner [] nil))", "only allowed at top level"),
-            ("(defn main [] (deftype T (A)))", "only allowed at top level"),
+            (
+                "(defn main [] (defn inner [] nil))",
+                "only allowed at top level",
+            ),
+            (
+                "(defn main [] (deftype T (A)))",
+                "only allowed at top level",
+            ),
             ("(deftype Empty)", "requires at least one variant"),
             ("(defn f [^(tuple i64) x] x)", "at least 2 element types"),
             ("(defn f [^(Option) x] x)", "has no arguments"),
-            ("(defn main [] (match t [(tuple x) x]))", "at least 2 sub-patterns"),
+            (
+                "(defn main [] (match t [(tuple x) x]))",
+                "at least 2 sub-patterns",
+            ),
         ];
 
         for (src, expected_substr) in cases {

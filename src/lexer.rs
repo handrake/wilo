@@ -119,8 +119,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Spanned<Token>>, CompileError> {
 }
 
 fn is_delimiter(b: u8) -> bool {
-    b.is_ascii_whitespace()
-        || matches!(b, b'(' | b')' | b'[' | b']' | b';' | b',' | b'^')
+    b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b';' | b',' | b'^')
 }
 
 fn classify_atom(slice: &str, span: Span) -> Result<Token, CompileError> {
@@ -194,10 +193,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            kinds("-0.5 3.14f32 2.0f64 1f32 0f64"),
+            kinds("-0.5 1.25f32 2.0f64 1f32 0f64"),
             vec![
                 Token::Float(-0.5, None),
-                Token::Float(3.14, Some(FloatWidth::F32)),
+                Token::Float(1.25, Some(FloatWidth::F32)),
                 Token::Float(2.0, Some(FloatWidth::F64)),
                 Token::Float(1.0, Some(FloatWidth::F32)),
                 Token::Float(0.0, Some(FloatWidth::F64)),

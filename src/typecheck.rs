@@ -306,9 +306,7 @@ impl TypeChecker {
                 let r = self.resolve_deep(&ret);
                 Type::Func(ps, Box::new(r))
             }
-            Type::Tuple(elems) => {
-                Type::Tuple(elems.iter().map(|e| self.resolve_deep(e)).collect())
-            }
+            Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.resolve_deep(e)).collect()),
             Type::Named(name, args) => {
                 Type::Named(name, args.iter().map(|a| self.resolve_deep(a)).collect())
             }
@@ -828,7 +826,8 @@ impl TypeChecker {
             let scc_set: HashSet<String> = scc.iter().cloned().collect();
 
             // Step 1: allocate monomorphic signatures for every defn in this SCC
-            let mut scc_sigs: HashMap<String, (Vec<(String, Type)>, Type, Type)> = HashMap::new();
+            type SccSig = (Vec<(String, Type)>, Type, Type);
+            let mut scc_sigs: HashMap<String, SccSig> = HashMap::new();
             for name in &scc {
                 let defn = defn_map[name];
                 let mut seen_params = HashSet::new();
@@ -1271,7 +1270,9 @@ impl TypeChecker {
                                 let d = self.resolve_deep(&other);
                                 return Err(CompileError::new(
                                     "type",
-                                    format!("cannot access field `{fname}` on non-record type `{d}`"),
+                                    format!(
+                                        "cannot access field `{fname}` on non-record type `{d}`"
+                                    ),
                                     span,
                                 ));
                             }
@@ -1332,14 +1333,15 @@ impl TypeChecker {
 
                 // Exhaustiveness check after all arm patterns have unified with scrutinee type
                 let resolved_scrut = self.resolve_deep(&tscrut.ty);
-                let matrix: Vec<Vec<TypedPattern>> = typed_arms
-                    .iter()
-                    .map(|a| vec![a.pattern.clone()])
-                    .collect();
+                let matrix: Vec<Vec<TypedPattern>> =
+                    typed_arms.iter().map(|a| vec![a.pattern.clone()]).collect();
                 if let Some(witness) = self.find_missing_pattern(&[resolved_scrut], &matrix) {
                     return Err(CompileError::new(
                         "type",
-                        format!("non-exhaustive `match`: pattern `{}` not covered", witness[0]),
+                        format!(
+                            "non-exhaustive `match`: pattern `{}` not covered",
+                            witness[0]
+                        ),
                         span,
                     ));
                 }
@@ -1741,10 +1743,8 @@ impl TypeChecker {
         match &ty0 {
             Type::Prim(PrimType::Unit) => {
                 // Single constructor `nil` (arity 0)
-                let spec: Vec<Vec<TypedPattern>> = matrix
-                    .iter()
-                    .map(|row| row[1..].to_vec())
-                    .collect();
+                let spec: Vec<Vec<TypedPattern>> =
+                    matrix.iter().map(|row| row[1..].to_vec()).collect();
                 self.find_missing_pattern(rest_tys, &spec).map(|mut w| {
                     w.insert(0, "nil".to_string());
                     w
@@ -1832,11 +1832,8 @@ impl TypeChecker {
                 if seen_variants.len() == adt.variants.len() {
                     // All variants appear: specialize each variant individually
                     for (v_idx, v) in adt.variants.iter().enumerate() {
-                        let field_tys: Vec<Type> = v
-                            .fields
-                            .iter()
-                            .map(|fty| subst_type(fty, &subst))
-                            .collect();
+                        let field_tys: Vec<Type> =
+                            v.fields.iter().map(|fty| subst_type(fty, &subst)).collect();
                         let arity = field_tys.len();
                         let spec = specialize_variant(matrix, v_idx, arity);
                         let mut next_tys = field_tys;
@@ -1997,9 +1994,7 @@ fn subst_type(ty: &Type, subst: &HashMap<TypeVarId, Type>) -> Type {
             params.iter().map(|p| subst_type(p, subst)).collect(),
             Box::new(subst_type(ret, subst)),
         ),
-        Type::Tuple(elems) => {
-            Type::Tuple(elems.iter().map(|e| subst_type(e, subst)).collect())
-        }
+        Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| subst_type(e, subst)).collect()),
         Type::Named(name, args) => Type::Named(
             name.clone(),
             args.iter().map(|a| subst_type(a, subst)).collect(),
@@ -2327,7 +2322,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.stage, "type");
-        assert!(err.message.contains("(tuple true false)"), "got: {}", err.message);
+        assert!(
+            err.message.contains("(tuple true false)"),
+            "got: {}",
+            err.message
+        );
     }
 
     #[test]

@@ -119,6 +119,8 @@ pub struct LoweredFunc {
     pub body: Vec<LoweredExpr>,
 }
 
+pub type LoweredSubPattern = (Option<usize>, Option<LocalId>, LoweredPattern);
+
 #[derive(Debug, Clone)]
 pub enum LoweredPattern {
     Wildcard,
@@ -514,6 +516,7 @@ impl<'a> Lowerer<'a> {
         Ok(id)
     }
 
+    #[allow(clippy::wrong_self_convention)]
     fn to_wasm_type(&mut self, ty: &ConcreteType) -> Result<Option<WasmValType>, CompileError> {
         match ty {
             ConcreteType::I32 | ConcreteType::Bool | ConcreteType::Char => {
@@ -786,12 +789,8 @@ impl<'a> Lowerer<'a> {
                 let ConcreteType::Func(param_tys, ret_ty) = &cty else {
                     unreachable!("builtin ref must have function type");
                 };
-                let (subtype_id, wrapper_func) = self.get_or_make_builtin_wrapper(
-                    *builtin,
-                    &concrete_args,
-                    param_tys,
-                    ret_ty,
-                )?;
+                let (subtype_id, wrapper_func) =
+                    self.get_or_make_builtin_wrapper(*builtin, &concrete_args, param_tys, ret_ty)?;
                 Ok(LoweredExpr {
                     kind: LoweredExprKind::MakeClosure {
                         subtype_id,
@@ -832,12 +831,8 @@ impl<'a> Lowerer<'a> {
                 let ConcreteType::Func(param_tys, ret_ty) = &cty else {
                     unreachable!("variant ctor must have function type");
                 };
-                let (subtype_id, wrapper_func) = self.get_or_make_variant_ctor_wrapper(
-                    adt_id,
-                    *variant_idx,
-                    param_tys,
-                    ret_ty,
-                )?;
+                let (subtype_id, wrapper_func) =
+                    self.get_or_make_variant_ctor_wrapper(adt_id, *variant_idx, param_tys, ret_ty)?;
                 Ok(LoweredExpr {
                     kind: LoweredExprKind::MakeClosure {
                         subtype_id,
@@ -999,10 +994,7 @@ impl<'a> Lowerer<'a> {
                 }
                 TypedExprKind::BuiltinRef { builtin, type_args } => {
                     let concrete_args = self.concretize_vec(type_args, subst, callee.span)?;
-                    let operand_ty = concrete_args
-                        .first()
-                        .cloned()
-                        .unwrap_or(ConcreteType::Unit);
+                    let operand_ty = concrete_args.first().cloned().unwrap_or(ConcreteType::Unit);
                     let mut largs = Vec::with_capacity(args.len());
                     for a in args {
                         largs.push(self.lower_expr(a, subst, scope, ctx)?);
@@ -1172,9 +1164,7 @@ impl<'a> Lowerer<'a> {
             } => {
                 let concrete_args = self.concretize_vec(type_args, subst, pat.span)?;
                 let adt_id = self.intern_adt(adt_name, &concrete_args)?;
-                let field_map = self.adts[adt_id.0].variants[*variant_idx]
-                    .field_map
-                    .clone();
+                let field_map = self.adts[adt_id.0].variants[*variant_idx].field_map.clone();
                 let wasm_fields = self.adts[adt_id.0].variants[*variant_idx].fields.clone();
                 let fields =
                     self.lower_subpatterns(args, &field_map, &wasm_fields, subst, scope, ctx)?;
@@ -1204,7 +1194,7 @@ impl<'a> Lowerer<'a> {
         subst: &HashMap<TypeVarId, ConcreteType>,
         scope: &mut HashMap<String, ScopeBinding>,
         ctx: &mut FuncBuildCtx,
-    ) -> Result<Vec<(Option<usize>, Option<LocalId>, LoweredPattern)>, CompileError> {
+    ) -> Result<Vec<LoweredSubPattern>, CompileError> {
         let mut out = Vec::with_capacity(subpats.len());
         for (idx, sp) in subpats.iter().enumerate() {
             let wf = field_map[idx];
@@ -1452,10 +1442,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         let wasm_ret = self.to_wasm_type(ret_ty)?;
-        let operand_ty = concrete_args
-            .first()
-            .cloned()
-            .unwrap_or(ConcreteType::Unit);
+        let operand_ty = concrete_args.first().cloned().unwrap_or(ConcreteType::Unit);
         let body = vec![LoweredExpr {
             kind: LoweredExprKind::BuiltinOp {
                 builtin,
@@ -1624,11 +1611,7 @@ fn collect_typed_pattern_binders(pat: &TypedPattern, bound: &mut HashSet<String>
     }
 }
 
-fn collect_free_locals(
-    expr: &TypedExpr,
-    bound: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
+fn collect_free_locals(expr: &TypedExpr, bound: &mut HashSet<String>, out: &mut Vec<String>) {
     match &expr.kind {
         TypedExprKind::IntLit(_)
         | TypedExprKind::FloatLit(_)

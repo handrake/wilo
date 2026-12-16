@@ -311,12 +311,30 @@ mod tests {
 
     #[test]
     fn constraint_intersection_lattice() {
-        assert_eq!(Constraint::Any.intersect(Constraint::NUM), Some(Constraint::NUM));
-        assert_eq!(Constraint::NUM.intersect(Constraint::INT), Some(Constraint::INT));
-        assert_eq!(Constraint::NUM.intersect(Constraint::FLOAT), Some(Constraint::FLOAT));
-        assert_eq!(Constraint::ORD.intersect(Constraint::NUM), Some(Constraint::NUM));
-        assert_eq!(Constraint::ORD.intersect(Constraint::FLOAT), Some(Constraint::FLOAT));
-        assert_eq!(Constraint::EQ.intersect(Constraint::ORD), Some(Constraint::ORD));
+        assert_eq!(
+            Constraint::Any.intersect(Constraint::NUM),
+            Some(Constraint::NUM)
+        );
+        assert_eq!(
+            Constraint::NUM.intersect(Constraint::INT),
+            Some(Constraint::INT)
+        );
+        assert_eq!(
+            Constraint::NUM.intersect(Constraint::FLOAT),
+            Some(Constraint::FLOAT)
+        );
+        assert_eq!(
+            Constraint::ORD.intersect(Constraint::NUM),
+            Some(Constraint::NUM)
+        );
+        assert_eq!(
+            Constraint::ORD.intersect(Constraint::FLOAT),
+            Some(Constraint::FLOAT)
+        );
+        assert_eq!(
+            Constraint::EQ.intersect(Constraint::ORD),
+            Some(Constraint::ORD)
+        );
         assert_eq!(Constraint::INT.intersect(Constraint::FLOAT), None);
     }
 
