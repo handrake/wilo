@@ -1451,3 +1451,23 @@ fn multi_file_macro_library_and_error_attribution() {
     assert_eq!(err.error.stage, "macro");
     assert!(err.format().starts_with("app.wilo:3:"));
 }
+
+#[test]
+fn print_char_encodes_utf8_1_to_4_bytes() {
+    let src = r#"
+        (defn main []
+          (print-char \A)
+          (print-char \é)
+          (print-char \λ)
+          (print-char \한)
+          (print-char \글)
+          (print-char \🚀)
+          (print-char \newline))
+    "#;
+    let wat = compile_to_wat(src).expect("compile utf8 print-char");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        let expected = "Aéλ한글🚀\n";
+        assert_eq!(stdout.as_bytes(), expected.as_bytes());
+        assert_eq!(stdout, expected);
+    }
+}
