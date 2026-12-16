@@ -1685,7 +1685,7 @@ impl<'a> Lowerer<'a> {
             }
 
             let mut wasm_params = Vec::new();
-            for ((pname, _), cty) in b.params.iter().zip(param_ctys.into_iter()) {
+            for ((pname, _), cty) in b.params.iter().zip(param_ctys) {
                 if let Some(wty) = self.to_wasm_type(&cty)? {
                     let lid = inner_ctx.alloc_param();
                     wasm_params.push((lid, wty));

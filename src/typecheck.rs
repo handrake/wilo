@@ -1600,7 +1600,7 @@ impl TypeChecker {
                 }
 
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
-                for (b, expected_fn_ty) in bindings.iter().zip(binding_tys.into_iter()) {
+                for (b, expected_fn_ty) in bindings.iter().zip(binding_tys) {
                     let mut fn_env = inner_env.clone();
                     let mut seen_params = HashSet::new();
                     let mut typed_params = Vec::with_capacity(b.params.len());
