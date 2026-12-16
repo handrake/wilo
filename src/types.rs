@@ -248,19 +248,41 @@ impl ConcreteType {
                 s
             }
             ConcreteType::Named(name, args) => {
-                if args.is_empty() {
-                    name.clone()
-                } else {
-                    let mut s = name.clone();
-                    for a in args {
-                        s.push('_');
-                        s.push_str(&a.mangle());
-                    }
-                    s
+                let mut s = sanitize_wat_ident(name);
+                for a in args {
+                    s.push('_');
+                    s.push_str(&a.mangle());
                 }
+                s
             }
         }
     }
+}
+
+/// Sanitize an arbitrary Wilo identifier or type name into a valid, ASCII-only
+/// WAT identifier fragment (`[a-zA-Z_][a-zA-Z0-9_]*`). Idempotent on its own output.
+pub fn sanitize_wat_ident(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => out.push(ch),
+            '-' => out.push('_'),
+            '+' => out.push_str("add"),
+            '*' => out.push_str("mul"),
+            '/' => out.push_str("div"),
+            '%' => out.push_str("rem"),
+            '=' => out.push_str("eq"),
+            '!' => out.push_str("_bang"),
+            '?' => out.push_str("_q"),
+            '<' => out.push_str("lt"),
+            '>' => out.push_str("gt"),
+            _ => out.push_str(&format!("u{:x}", ch as u32)),
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, '_');
+    }
+    out
 }
 
 impl fmt::Display for ConcreteType {
@@ -356,5 +378,39 @@ mod tests {
         assert_eq!(Constraint::ORD.default_prim(), None);
         assert_eq!(Constraint::EQ.default_prim(), None);
         assert_eq!(Constraint::Any.default_prim(), None);
+    }
+
+    #[test]
+    fn sanitize_wat_ident_handles_unicode_and_punctuation() {
+        let cases = ["쌍", "Maybe?", "foo-bar!", "123", "", "a.b@c:d", "even?"];
+        for raw in cases {
+            let s = sanitize_wat_ident(raw);
+            assert!(!s.is_empty());
+            assert!(!s.as_bytes()[0].is_ascii_digit());
+            assert!(
+                s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "non-WAT char in sanitized `{raw}` -> `{s}`"
+            );
+            assert_eq!(sanitize_wat_ident(&s), s, "must be idempotent for `{raw}`");
+        }
+        assert_eq!(sanitize_wat_ident("쌍"), "uc30d");
+        assert_eq!(sanitize_wat_ident("Maybe?"), "Maybe_q");
+    }
+
+    #[test]
+    fn mangle_sanitizes_custom_type_names() {
+        let pair = ConcreteType::Named("쌍".into(), vec![]);
+        let opt = ConcreteType::Named("옵션?".into(), vec![pair.clone()]);
+        let fn_ty = ConcreteType::Func(vec![opt.clone()], Box::new(pair));
+
+        for ty in [&opt, &fn_ty] {
+            let mangled = ty.mangle();
+            assert!(
+                mangled
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "invalid WAT char in mangled `{mangled}`"
+            );
+        }
     }
 }

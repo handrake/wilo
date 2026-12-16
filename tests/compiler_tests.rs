@@ -811,3 +811,36 @@ fn unit_elision_preserves_left_to_right_side_effect_order() {
         assert_eq!(stdout, "123456789");
     }
 }
+
+#[test]
+fn unicode_and_special_char_type_and_func_names() {
+    let src = r#"
+        (defrecord 쌍 [^i64 x])
+
+        (deftype 옵션? [a]
+          (없음)
+          (있음 a))
+
+        (defn id [x] x)
+
+        (defn 두배! [n] (* n 2))
+
+        (defn main []
+          (let [p (id (쌍 42))
+                opt (id (있음 p))]
+            (print-i64 (get p x))
+            (print-char \newline)
+            (match opt
+              [(있음 inner) (print-i64 (두배! (get inner x)))]
+              [(없음) (print-i64 0)])
+            (print-char \newline)))
+    "#;
+    let wat = compile_to_wat(src).expect("compile unicode and special-char identifiers");
+    assert!(
+        wat.is_ascii(),
+        "emitted WAT must only contain ASCII identifiers and instructions"
+    );
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "42\n84\n");
+    }
+}

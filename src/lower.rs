@@ -4,7 +4,7 @@ use crate::span::{CompileError, Span};
 use crate::typecheck::{
     Builtin, TypedDefn, TypedExpr, TypedExprKind, TypedPattern, TypedPatternKind, TypedProgram,
 };
-use crate::types::{ConcreteType, Constraint, Type, TypeVarId};
+use crate::types::{ConcreteType, Constraint, Type, TypeVarId, sanitize_wat_ident};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SigId(pub usize);
@@ -439,7 +439,7 @@ impl<'a> Lowerer<'a> {
         let id = RecordId(self.records.len());
         self.records.push(LoweredRecord {
             id,
-            name: sanitize_ident(name),
+            name: sanitize_wat_ident(name),
             fields: Vec::new(),
             field_map: Vec::new(),
         });
@@ -481,7 +481,7 @@ impl<'a> Lowerer<'a> {
         let id = AdtId(self.adts.len());
         self.adts.push(LoweredAdt {
             id,
-            name: sanitize_ident(name),
+            name: sanitize_wat_ident(name),
             variants: Vec::new(),
         });
         // Insert before lowering variants so recursive ADTs (`List`, `Tree`, etc.) terminate.
@@ -507,7 +507,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             lowered_variants.push(LoweredVariant {
-                name: sanitize_ident(&v.name),
+                name: sanitize_wat_ident(&v.name),
                 fields: vfields,
                 field_map,
             });
@@ -632,10 +632,10 @@ impl<'a> Lowerer<'a> {
         }
 
         let mangled = if type_args.is_empty() {
-            sanitize_ident(name)
+            sanitize_wat_ident(name)
         } else {
             let suffix: Vec<String> = type_args.iter().map(|t| t.mangle()).collect();
-            format!("{}__{}", sanitize_ident(name), suffix.join("__"))
+            format!("{}__{}", sanitize_wat_ident(name), suffix.join("__"))
         };
 
         let func_id = self.alloc_func_slot(mangled);
@@ -1411,11 +1411,11 @@ impl<'a> Lowerer<'a> {
         let subtype_id = self.alloc_subtype(sig_id, vec![]);
         let suffix: Vec<String> = concrete_args.iter().map(|t| t.mangle()).collect();
         let name = if suffix.is_empty() {
-            format!("wrap_builtin_{}", sanitize_ident(builtin.name()))
+            format!("wrap_builtin_{}", sanitize_wat_ident(builtin.name()))
         } else {
             format!(
                 "wrap_builtin_{}__{}",
-                sanitize_ident(builtin.name()),
+                sanitize_wat_ident(builtin.name()),
                 suffix.join("__")
             )
         };
@@ -1685,30 +1685,6 @@ fn collect_free_locals(expr: &TypedExpr, bound: &mut HashSet<String>, out: &mut 
             }
         }
     }
-}
-
-pub fn sanitize_ident(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        match ch {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => out.push(ch),
-            '-' => out.push('_'),
-            '+' => out.push_str("add"),
-            '*' => out.push_str("mul"),
-            '/' => out.push_str("div"),
-            '%' => out.push_str("rem"),
-            '=' => out.push_str("eq"),
-            '!' => out.push_str("_bang"),
-            '?' => out.push_str("_q"),
-            '<' => out.push_str("lt"),
-            '>' => out.push_str("gt"),
-            _ => out.push_str(&format!("u{:x}", ch as u32)),
-        }
-    }
-    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
-        out.insert(0, '_');
-    }
-    out
 }
 
 #[cfg(test)]

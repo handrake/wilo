@@ -6,7 +6,7 @@ use crate::lower::{
     LoweredPattern, RecordId, SigId, TupleId, WasmValType,
 };
 use crate::typecheck::Builtin;
-use crate::types::ConcreteType;
+use crate::types::{ConcreteType, sanitize_wat_ident};
 
 pub fn emit_wat(module: &LoweredModule) -> String {
     let mut emitter = WatEmitter {
@@ -221,7 +221,11 @@ impl<'a> WatEmitter<'a> {
     }
 
     fn func_wat_name(&self, id: FuncId) -> String {
-        format!("$f{}_{}", id.0, self.module.funcs[id.0].name)
+        format!(
+            "$f{}_{}",
+            id.0,
+            sanitize_wat_ident(&self.module.funcs[id.0].name)
+        )
     }
 
     fn emit_func(&mut self, func: &LoweredFunc) {
