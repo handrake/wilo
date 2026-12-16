@@ -1,0 +1,20 @@
+;; Computer Language Benchmarks Game: Ackermann function
+;; Mirrors Luau's bench/tests/shootout/ack.lua (`Ack(3, 8) = 2045`).
+
+(defn ack [^i64 m ^i64 n] -> i64
+  (if (= m 0)
+    (+ n 1)
+    (if (= n 0)
+      (ack (- m 1) 1)
+      (ack (- m 1) (ack m (- n 1))))))
+
+(defn main []
+  (bench-run "tests/ack"
+    (fn []
+      (letrec [repeat (fn [^i64 i ^i64 sum] -> i64
+                        (if (= i 0)
+                          sum
+                          (let [r (ack 3 8)]
+                            (assert (= r 2045))
+                            (repeat (- i 1) (+ sum r)))))]
+        (assert (= (repeat 3 0) 6135))))))

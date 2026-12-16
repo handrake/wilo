@@ -106,6 +106,7 @@ Source (.wilo)
 - [`src/`](src/) — Compiler library (`lib.rs`) and CLI (`main.rs`)
 - [`docs/rfcs/`](docs/rfcs/) — Language and compiler architecture RFCs
 - [`examples/`](examples/) — Runnable `.wilo` example programs
+- [`bench/`](bench/) — WasmGC benchmark suite and Python runner (`bench/bench.py`)
 - [`tests/`](tests/) — End-to-end compiler, diagnostic, and `wasmtime` execution tests
 - [`AGENTS.md`](AGENTS.md) — Architectural invariants and contributor/agent guidelines
 

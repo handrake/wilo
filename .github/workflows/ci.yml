@@ -59,5 +59,8 @@ jobs:
           out_seq="$(cargo run --quiet -- run examples/sequences.wilo)"
           test "$out_seq" = "OK"
 
+      - name: Smoke-test benchmark suite
+        run: python3 bench/bench.py --smoke --wilo target/debug/wilo
+
       - name: Audit RFC status sync
         run: .agents/skills/sync-rfc-status/scripts/check_rfcs.sh

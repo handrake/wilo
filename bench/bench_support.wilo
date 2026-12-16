@@ -1,0 +1,33 @@
+;; Shared in-guest benchmark timing harness for Wilo (inspired by Luau's bench_support.lua).
+;; Compiled alongside each benchmark file via:
+;;   wilo build bench/bench_support.wilo bench/tests/<name>.wilo -o out.wat
+
+(defn bench-run-n [^str name ^i64 warmup ^i64 runs ^(fn [] unit) work] -> unit
+  ;; Warmup runs (unmeasured) to stabilize WasmGC heap and OS pages.
+  (letrec [do-warmup (fn [^i64 i] -> unit
+                       (if (< i warmup)
+                         (do
+                           (work)
+                           (do-warmup (+ i 1)))
+                         nil))]
+    (do-warmup 0))
+  ;; Measured runs recorded as exact nanosecond durations in a single-allocation array.
+  (let [samples (array-init runs
+                  (fn [^i64 _] -> i64
+                    (let [t0 (clock-ns)]
+                      (work)
+                      (- (clock-ns) t0))))]
+    (print-str "|><|")
+    (print-str name)
+    (letrec [emit (fn [^i64 i] -> unit
+                    (if (< i runs)
+                      (do
+                        (print-str "|><|")
+                        (print-i64 (array-get samples i))
+                        (emit (+ i 1)))
+                      nil))]
+      (emit 0))
+    (println "||_||")))
+
+(defn bench-run [^str name ^(fn [] unit) work] -> unit
+  (bench-run-n name 3 20 work))

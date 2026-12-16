@@ -1,0 +1,33 @@
+;; Classic N-Queens backtracking solver (N = 10 -> 724 solutions)
+;; Mirrors Luau's bench/tests/shootout/queen.lua using immutable ADT lists.
+
+(deftype IntList
+  (Nil)
+  (Cons i64 IntList))
+
+(defn safe? [^i64 col ^i64 dist ^IntList placed] -> bool
+  (match placed
+    [(Nil) true]
+    [(Cons q rest)
+     (if (or (= col q)
+             (= (- col q) dist)
+             (= (- q col) dist))
+       false
+       (safe? col (+ dist 1) rest))]))
+
+(defn count-queens [^i64 n ^i64 row ^IntList placed] -> i64
+  (if (= row n)
+    1
+    (letrec [try-col (fn [^i64 col ^i64 acc] -> i64
+                       (if (= col n)
+                         acc
+                         (let [next-acc (if (safe? col 1 placed)
+                                          (+ acc (count-queens n (+ row 1) (Cons col placed)))
+                                          acc)]
+                           (try-col (+ col 1) next-acc))))]
+      (try-col 0 0))))
+
+(defn main []
+  (bench-run "tests/queen"
+    (fn []
+      (assert (= (count-queens 10 0 (Nil)) 724)))))

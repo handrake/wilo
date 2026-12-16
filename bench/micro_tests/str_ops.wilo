@@ -1,0 +1,26 @@
+;; Microbenchmark: UTF-8 string concat, slice, byte-at, ordering, and `match`
+
+(defn tag-score [^str s] -> i64
+  (match s
+    ["alpha:beta" 10]
+    ["gamma:delta" 20]
+    [_ 1]))
+
+(defn main []
+  (bench-run "micro/str_ops"
+    (fn []
+      (let [base "wilo-wasm-gc-utf8-bench-string"
+            left "alpha"
+            right ":beta"]
+        (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                        (if (= i 0)
+                          acc
+                          (let [joined (str-concat left right)
+                                sliced (str-slice base 5 17)
+                                b0 (str-byte-at sliced 0)
+                                ord-bonus (if (< left sliced) 1 0)
+                                score (tag-score joined)]
+                            (assert (= b0 119i32))
+                            (assert (= (str-len sliced) 12))
+                            (loop (- i 1) (+ acc (+ score ord-bonus))))))]
+          (assert (= (loop 100000 0) (* 100000 11))))))))

@@ -1,0 +1,10 @@
+;; Microbenchmark: tight local `letrec` tail-call loop (`return_call_ref` throughput)
+
+(defn main []
+  (bench-run "micro/tail_call_loop"
+    (fn []
+      (letrec [loop (fn [^i64 n ^i64 acc] -> i64
+                      (if (= n 0)
+                        acc
+                        (loop (- n 1) (+ acc n))))]
+        (assert (= (loop 2000000 0) 2000001000000))))))
