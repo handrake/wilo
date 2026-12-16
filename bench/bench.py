@@ -96,6 +96,11 @@ def run_cmd(cmd: list[str], show_commands: bool) -> subprocess.CompletedProcess[
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
+def warmup_wilo_binary(wilo_bin: Path, show_commands: bool) -> None:
+    """Invoke the compiler binary once to absorb cold OS/dyld/Gatekeeper startup."""
+    run_cmd([str(wilo_bin), "--help"], show_commands)
+
+
 def ensure_wilo_binary(repo_root: Path, wilo_arg: str | None, no_build: bool, show_commands: bool) -> Path:
     if wilo_arg:
         path = Path(wilo_arg).resolve()
@@ -370,6 +375,7 @@ def main() -> int:
         f"precompile={'off' if args.no_precompile else 'on'}"
     )
 
+    warmup_wilo_binary(wilo_bin, args.show_commands)
     all_results: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="wilo_bench_") as td:
         tmp_dir = Path(td)
@@ -397,6 +403,7 @@ def main() -> int:
         other_bin = Path(args.compare).resolve()
         if not other_bin.is_file():
             sys.exit(f"error: --compare binary not found: {other_bin}")
+        warmup_wilo_binary(other_bin, args.show_commands)
         other_results: list[dict[str, Any]] = []
         with tempfile.TemporaryDirectory(prefix="wilo_bench_cmp_") as td:
             tmp_dir = Path(td)
