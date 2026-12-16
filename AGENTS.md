@@ -29,7 +29,7 @@ Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.
   ```sh
   wasmtime run -W gc=y,function-references=y,tail-call=y <file.wat>
   ```
-- Integration tests in `tests/compiler_tests.rs` automatically execute generated `.wat` when `wasmtime` is installed on `PATH`.
+- Integration tests in `tests/` automatically execute generated `.wat` when `wasmtime` is installed on `PATH`.
 
 ## Git Workflow & Commits
 
