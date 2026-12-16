@@ -1,0 +1,246 @@
+use std::fmt;
+
+use crate::ast::PrimType;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeVarId(pub usize);
+
+const BIT_I32: u8 = 1 << 0;
+const BIT_I64: u8 = 1 << 1;
+const BIT_F32: u8 = 1 << 2;
+const BIT_F64: u8 = 1 << 3;
+const BIT_BOOL: u8 = 1 << 4;
+const BIT_CHAR: u8 = 1 << 5;
+const BIT_UNIT: u8 = 1 << 6;
+
+const MASK_INT: u8 = BIT_I32 | BIT_I64;
+const MASK_FLOAT: u8 = BIT_F32 | BIT_F64;
+const MASK_NUM: u8 = MASK_INT | MASK_FLOAT;
+const MASK_ORD: u8 = MASK_NUM | BIT_CHAR;
+const MASK_EQ: u8 = MASK_ORD | BIT_BOOL | BIT_UNIT;
+
+fn prim_bit(p: PrimType) -> u8 {
+    match p {
+        PrimType::I32 => BIT_I32,
+        PrimType::I64 => BIT_I64,
+        PrimType::F32 => BIT_F32,
+        PrimType::F64 => BIT_F64,
+        PrimType::Bool => BIT_BOOL,
+        PrimType::Char => BIT_CHAR,
+        PrimType::Unit => BIT_UNIT,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Constraint {
+    Any,
+    Prims(u8),
+}
+
+impl Constraint {
+    pub const INT: Constraint = Constraint::Prims(MASK_INT);
+    pub const FLOAT: Constraint = Constraint::Prims(MASK_FLOAT);
+    pub const NUM: Constraint = Constraint::Prims(MASK_NUM);
+    pub const ORD: Constraint = Constraint::Prims(MASK_ORD);
+    pub const EQ: Constraint = Constraint::Prims(MASK_EQ);
+
+    pub fn intersect(self, other: Constraint) -> Option<Constraint> {
+        match (self, other) {
+            (Constraint::Any, c) | (c, Constraint::Any) => Some(c),
+            (Constraint::Prims(a), Constraint::Prims(b)) => {
+                let m = a & b;
+                if m == 0 {
+                    None
+                } else {
+                    Some(Constraint::Prims(m))
+                }
+            }
+        }
+    }
+
+    pub fn allows_prim(self, p: PrimType) -> bool {
+        match self {
+            Constraint::Any => true,
+            Constraint::Prims(m) => (m & prim_bit(p)) != 0,
+        }
+    }
+
+    pub fn allows_func(self) -> bool {
+        matches!(self, Constraint::Any)
+    }
+
+    /// Default an unconstrained numeric type variable at monomorphization time.
+    pub fn default_prim(self) -> Option<PrimType> {
+        let Constraint::Prims(m) = self else {
+            return None;
+        };
+        if m == BIT_I32 {
+            return Some(PrimType::I32);
+        }
+        if m == BIT_I64 {
+            return Some(PrimType::I64);
+        }
+        if m == BIT_F32 {
+            return Some(PrimType::F32);
+        }
+        if m == BIT_F64 {
+            return Some(PrimType::F64);
+        }
+        if m == BIT_BOOL {
+            return Some(PrimType::Bool);
+        }
+        if m == BIT_CHAR {
+            return Some(PrimType::Char);
+        }
+        if m == BIT_UNIT {
+            return Some(PrimType::Unit);
+        }
+        if m == MASK_INT || m == MASK_NUM {
+            return Some(PrimType::I64);
+        }
+        if m == MASK_FLOAT {
+            return Some(PrimType::F64);
+        }
+        None
+    }
+}
+
+impl fmt::Display for Constraint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Constraint::Any => write!(f, "Any"),
+            Constraint::Prims(MASK_INT) => write!(f, "Int"),
+            Constraint::Prims(MASK_FLOAT) => write!(f, "Float"),
+            Constraint::Prims(MASK_NUM) => write!(f, "Num"),
+            Constraint::Prims(MASK_ORD) => write!(f, "Ord"),
+            Constraint::Prims(MASK_EQ) => write!(f, "Eq"),
+            Constraint::Prims(m) => {
+                let mut names = Vec::new();
+                for p in [
+                    PrimType::I32,
+                    PrimType::I64,
+                    PrimType::F32,
+                    PrimType::F64,
+                    PrimType::Bool,
+                    PrimType::Char,
+                    PrimType::Unit,
+                ] {
+                    if (m & prim_bit(p)) != 0 {
+                        names.push(p.as_str());
+                    }
+                }
+                write!(f, "{}", names.join("|"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Type {
+    Prim(PrimType),
+    Func(Vec<Type>, Box<Type>),
+    Var(TypeVarId),
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Prim(p) => write!(f, "{}", p.as_str()),
+            Type::Func(params, ret) => {
+                write!(f, "(fn [")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, "] {ret})")
+            }
+            Type::Var(id) => write!(f, "'t{}", id.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scheme {
+    pub quantified: Vec<(TypeVarId, Constraint)>,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ConcreteType {
+    I32,
+    I64,
+    F32,
+    F64,
+    Bool,
+    Char,
+    Unit,
+    Func(Vec<ConcreteType>, Box<ConcreteType>),
+}
+
+impl ConcreteType {
+    pub fn from_prim(p: PrimType) -> Self {
+        match p {
+            PrimType::I32 => ConcreteType::I32,
+            PrimType::I64 => ConcreteType::I64,
+            PrimType::F32 => ConcreteType::F32,
+            PrimType::F64 => ConcreteType::F64,
+            PrimType::Bool => ConcreteType::Bool,
+            PrimType::Char => ConcreteType::Char,
+            PrimType::Unit => ConcreteType::Unit,
+        }
+    }
+
+    pub fn is_unit(&self) -> bool {
+        matches!(self, ConcreteType::Unit)
+    }
+
+    pub fn mangle(&self) -> String {
+        match self {
+            ConcreteType::I32 => "i32".into(),
+            ConcreteType::I64 => "i64".into(),
+            ConcreteType::F32 => "f32".into(),
+            ConcreteType::F64 => "f64".into(),
+            ConcreteType::Bool => "bool".into(),
+            ConcreteType::Char => "char".into(),
+            ConcreteType::Unit => "unit".into(),
+            ConcreteType::Func(params, ret) => {
+                let mut s = String::from("fn_");
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        s.push('_');
+                    }
+                    s.push_str(&p.mangle());
+                }
+                s.push_str("_to_");
+                s.push_str(&ret.mangle());
+                s
+            }
+        }
+    }
+}
+
+impl fmt::Display for ConcreteType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConcreteType::I32 => write!(f, "i32"),
+            ConcreteType::I64 => write!(f, "i64"),
+            ConcreteType::F32 => write!(f, "f32"),
+            ConcreteType::F64 => write!(f, "f64"),
+            ConcreteType::Bool => write!(f, "bool"),
+            ConcreteType::Char => write!(f, "char"),
+            ConcreteType::Unit => write!(f, "unit"),
+            ConcreteType::Func(params, ret) => {
+                write!(f, "(fn [")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, "] {ret})")
+            }
+        }
+    }
+}
