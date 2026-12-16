@@ -1727,3 +1727,113 @@ pub fn sanitize_ident(name: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+    use crate::typecheck::typecheck;
+
+    fn lower_src(src: &str) -> Result<LoweredModule, CompileError> {
+        let prog = parse(src).expect("parse");
+        let typed = typecheck(&prog).expect("typecheck");
+        lower(&typed)
+    }
+
+    #[test]
+    fn collect_free_locals_respects_let_shadowing_and_match_binders() {
+        let prog = parse(
+            r#"
+            (deftype Option [a] (None) (Some a))
+            (defn main []
+              (let [outer 10
+                    shadowed 20
+                    opt (Some 30)
+                    f (fn [p]
+                        (let [shadowed 99]
+                          (match opt
+                            [(Some bound) (+ (+ outer shadowed) (+ p bound))]
+                            [(None) outer])))]
+                (let [_ (f 1)] nil)))
+            "#,
+        )
+        .expect("parse");
+        let typed = typecheck(&prog).expect("typecheck");
+
+        // Locate the `fn` expression inside `main`'s `let` bindings
+        let TypedExprKind::Let { bindings, .. } = &typed.defns["main"].body[0].kind else {
+            panic!("expected let");
+        };
+        let TypedExprKind::Fn { params, body, .. } = &bindings[3].2.kind else {
+            panic!("expected fn");
+        };
+
+        let mut bound: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        let mut free = Vec::new();
+        for e in body {
+            collect_free_locals(e, &mut bound, &mut free);
+        }
+
+        // `opt` and `outer` are free; `p`, `shadowed`, and `bound` must NOT be captured
+        assert_eq!(free, vec!["opt".to_string(), "outer".to_string()]);
+    }
+
+    #[test]
+    fn unit_captures_and_struct_fields_are_elided() {
+        let module = lower_src(
+            r#"
+            (defrecord Rec [^unit u ^i64 n ^unit u2])
+            (deftype Opt [a] (None) (Some a))
+            (defn main []
+              (let [u nil
+                    x 42
+                    f (fn [a] (if (= a u) x 0))
+                    r (Rec nil (f nil) nil)
+                    t (tuple nil (get r n) nil)
+                    o (Some nil)]
+                (match o
+                  [(Some nil) (let [_ (get t 0)] nil)]
+                  [(None) nil])))
+            "#,
+        )
+        .expect("lower");
+
+        // Lambda captures `u` (unit -> elided) and `x` (i64 -> 1 field)
+        assert_eq!(module.closure_subtypes.len(), 1);
+        assert_eq!(module.closure_subtypes[0].fields, vec![WasmValType::I64]);
+
+        // Record has 3 Wilo fields, only 1 non-unit Wasm field
+        assert_eq!(module.records.len(), 1);
+        assert_eq!(module.records[0].fields, vec![WasmValType::I64]);
+        assert_eq!(module.records[0].field_map, vec![None, Some(0), None]);
+
+        // Tuple has 3 Wilo elements, only 1 non-unit Wasm field
+        assert_eq!(module.tuples.len(), 1);
+        assert_eq!(module.tuples[0].fields, vec![WasmValType::I64]);
+        assert_eq!(module.tuples[0].field_map, vec![None, Some(0), None]);
+
+        // (Opt unit): `Some` variant has 0 Wasm fields
+        assert_eq!(module.adts.len(), 1);
+        assert!(module.adts[0].variants[1].fields.is_empty());
+        assert_eq!(module.adts[0].variants[1].field_map, vec![None]);
+    }
+
+    #[test]
+    fn integer_min_max_range_checks() {
+        let ok = lower_src(
+            r#"
+            (defn main []
+              (let [a -2147483648i32
+                    b 2147483647i32
+                    c -9223372036854775808
+                    d 9223372036854775807]
+                nil))
+            "#,
+        );
+        assert!(ok.is_ok(), "exact i32/i64 min/max must lower cleanly");
+
+        let err = lower_src("(defn main [] (let [x 9223372036854775808] nil))").unwrap_err();
+        assert_eq!(err.stage, "lower");
+        assert!(err.message.contains("out of range for `i64`"));
+    }
+}

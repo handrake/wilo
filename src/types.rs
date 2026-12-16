@@ -304,3 +304,39 @@ impl fmt::Display for ConcreteType {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constraint_intersection_lattice() {
+        assert_eq!(Constraint::Any.intersect(Constraint::NUM), Some(Constraint::NUM));
+        assert_eq!(Constraint::NUM.intersect(Constraint::INT), Some(Constraint::INT));
+        assert_eq!(Constraint::NUM.intersect(Constraint::FLOAT), Some(Constraint::FLOAT));
+        assert_eq!(Constraint::ORD.intersect(Constraint::NUM), Some(Constraint::NUM));
+        assert_eq!(Constraint::ORD.intersect(Constraint::FLOAT), Some(Constraint::FLOAT));
+        assert_eq!(Constraint::EQ.intersect(Constraint::ORD), Some(Constraint::ORD));
+        assert_eq!(Constraint::INT.intersect(Constraint::FLOAT), None);
+    }
+
+    #[test]
+    fn constraint_membership_and_defaulting() {
+        assert!(Constraint::INT.allows_prim(PrimType::I32));
+        assert!(Constraint::INT.allows_prim(PrimType::I64));
+        assert!(!Constraint::INT.allows_prim(PrimType::F64));
+        assert!(Constraint::ORD.allows_prim(PrimType::Char));
+        assert!(!Constraint::ORD.allows_prim(PrimType::Bool));
+        assert!(Constraint::EQ.allows_prim(PrimType::Bool));
+        assert!(Constraint::EQ.allows_prim(PrimType::Unit));
+        assert!(Constraint::Any.allows_non_prim());
+        assert!(!Constraint::EQ.allows_non_prim());
+
+        assert_eq!(Constraint::INT.default_prim(), Some(PrimType::I64));
+        assert_eq!(Constraint::NUM.default_prim(), Some(PrimType::I64));
+        assert_eq!(Constraint::FLOAT.default_prim(), Some(PrimType::F64));
+        assert_eq!(Constraint::ORD.default_prim(), None);
+        assert_eq!(Constraint::EQ.default_prim(), None);
+        assert_eq!(Constraint::Any.default_prim(), None);
+    }
+}
