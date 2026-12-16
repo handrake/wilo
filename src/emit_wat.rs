@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use crate::lower::{
-    AdtId, FuncId, LocalId, LoweredExpr, LoweredExprKind, LoweredFunc, LoweredModule,
-    LoweredPattern, RecordId, SigId, TupleId, WasmValType,
+    AdtId, ArrayHelper, ArrayId, ArrayTarget, FuncId, LocalId, LoweredExpr, LoweredExprKind,
+    LoweredFunc, LoweredModule, LoweredPattern, RecordId, SigId, StrLitId, TupleId, WasmValType,
 };
 use crate::typecheck::Builtin;
 use crate::types::{ConcreteType, sanitize_wat_ident};
@@ -35,8 +35,11 @@ impl<'a> WatEmitter<'a> {
         self.out.push_str("(module\n");
 
         // 1. Unified WasmGC `rec` group (supertypes before subtypes) so arbitrary
-        // recursion across ADTs, records, tuples, and closures always validates.
+        // recursion across ADTs, records, tuples, arrays, strings, and closures validates.
         let has_types = !self.module.closure_sigs.is_empty()
+            || self.module.uses_strings
+            || self.module.uses_unit_array
+            || !self.module.arrays.is_empty()
             || !self.module.tuples.is_empty()
             || !self.module.records.is_empty()
             || !self.module.adts.is_empty();
@@ -66,7 +69,26 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "))").unwrap();
             }
 
-            // 1b. Tuple structs
+            // 1b. Built-in UTF-8 string array type
+            if self.module.uses_strings {
+                writeln!(self.out, "    (type $str (array (mut i8)))").unwrap();
+            }
+
+            // 1c. Monomorphized array types
+            for arr in &self.module.arrays {
+                writeln!(
+                    self.out,
+                    "    (type $arr_{} (array (mut {})))",
+                    arr.id.0,
+                    format_local_type(arr.elem_wasm)
+                )
+                .unwrap();
+            }
+            if self.module.uses_unit_array {
+                writeln!(self.out, "    (type $arr_unit (struct (field $len i32)))").unwrap();
+            }
+
+            // 1d. Tuple structs
             for tup in &self.module.tuples {
                 write!(self.out, "    (type $tup_{} (struct", tup.id.0).unwrap();
                 for (i, fty) in tup.fields.iter().enumerate() {
@@ -75,7 +97,7 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "))").unwrap();
             }
 
-            // 1c. Record structs
+            // 1e. Record structs
             for rec in &self.module.records {
                 write!(self.out, "    (type $rec_{} (struct", rec.id.0).unwrap();
                 for (i, fty) in rec.fields.iter().enumerate() {
@@ -84,12 +106,12 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "))").unwrap();
             }
 
-            // 1d. ADT base structs
+            // 1f. ADT base structs
             for adt in &self.module.adts {
                 writeln!(self.out, "    (type $adt_{} (sub (struct)))", adt.id.0).unwrap();
             }
 
-            // 1e. ADT variant subtypes
+            // 1g. ADT variant subtypes
             for adt in &self.module.adts {
                 let aid = adt.id.0;
                 for (v_idx, v) in adt.variants.iter().enumerate() {
@@ -105,7 +127,7 @@ impl<'a> WatEmitter<'a> {
                 }
             }
 
-            // 1f. Closure subtypes
+            // 1h. Closure subtypes
             for sub in &self.module.closure_subtypes {
                 let sub_id = sub.id.0;
                 let sid = sub.sig_id.0;
@@ -114,8 +136,17 @@ impl<'a> WatEmitter<'a> {
                     "    (type $clo_sub_{sub_id} (sub final $clo_{sid} (struct (field $code (ref $fn_{sid}))"
                 )
                 .unwrap();
-                for (i, field_ty) in sub.fields.iter().enumerate() {
-                    write!(self.out, " (field $cap{i} {})", format_val_type(*field_ty)).unwrap();
+                for (i, field) in sub.fields.iter().enumerate() {
+                    if field.mutable_nullable {
+                        write!(
+                            self.out,
+                            " (field $cap{i} (mut {}))",
+                            format_local_type(field.ty)
+                        )
+                        .unwrap();
+                    } else {
+                        write!(self.out, " (field $cap{i} {})", format_val_type(field.ty)).unwrap();
+                    }
                 }
                 writeln!(self.out, ")))").unwrap();
             }
@@ -131,6 +162,18 @@ impl<'a> WatEmitter<'a> {
              \x20   (func $clock_time_get (param i32 i64 i32) (result i32)))\n\
              \x20 (memory (export \"memory\") 1)\n\n",
         );
+
+        // 2b. Interned string literal globals (initialized once in `_start`)
+        if !self.module.string_literals.is_empty() {
+            for idx in 0..self.module.string_literals.len() {
+                writeln!(
+                    self.out,
+                    "  (global $g_str_{idx} (mut (ref null $str)) (ref.null $str))"
+                )
+                .unwrap();
+            }
+            self.out.push('\n');
+        }
 
         // 3. Declarative element segment for all functions referenced by `ref.func`
         if !self.module.declared_funcs.is_empty() {
@@ -203,6 +246,16 @@ impl<'a> WatEmitter<'a> {
              \x20   (i64.load (i32.const 16)))\n\n",
         );
 
+        // 4b. Optional UTF-8 string runtime helpers
+        if self.module.uses_strings {
+            self.emit_string_helpers();
+        }
+
+        // 4c. Monomorphized array runtime helpers
+        for helper in &self.module.array_helpers {
+            self.emit_array_helper(*helper);
+        }
+
         // 5. All monomorphized / lifted functions
         for func in &self.module.funcs {
             self.emit_func(func);
@@ -210,14 +263,380 @@ impl<'a> WatEmitter<'a> {
         }
 
         // 6. WASI `_start` entrypoint
+        writeln!(self.out, "  (func (export \"_start\")").unwrap();
+        for (idx, bytes) in self.module.string_literals.iter().enumerate() {
+            writeln!(
+                self.out,
+                "    (global.set $g_str_{idx} (array.new_data $str $str_lit_{idx} (i32.const 0) (i32.const {})))",
+                bytes.len()
+            )
+            .unwrap();
+        }
         writeln!(
             self.out,
-            "  (func (export \"_start\")\n    call {})",
+            "    call {})",
             self.func_wat_name(self.module.main_func)
         )
         .unwrap();
 
+        // 7. Passive data segments for interned string literals
+        if !self.module.string_literals.is_empty() {
+            self.out.push('\n');
+            for (idx, bytes) in self.module.string_literals.iter().enumerate() {
+                writeln!(
+                    self.out,
+                    "  (data $str_lit_{idx} \"{}\")",
+                    format_wat_bytes(bytes)
+                )
+                .unwrap();
+            }
+        }
+
         self.out.push_str(")\n");
+    }
+
+    fn emit_string_helpers(&mut self) {
+        self.out.push_str(
+            "  (func $str_eq (param $a (ref $str)) (param $b (ref $str)) (result i32)\n\
+             \x20   (local $len i32)\n\
+             \x20   (local $i i32)\n\
+             \x20   (if (ref.eq (local.get $a) (local.get $b))\n\
+             \x20     (then (return (i32.const 1))))\n\
+             \x20   (local.set $len (array.len (local.get $a)))\n\
+             \x20   (if (i32.ne (local.get $len) (array.len (local.get $b)))\n\
+             \x20     (then (return (i32.const 0))))\n\
+             \x20   (block $done\n\
+             \x20     (loop $cmp\n\
+             \x20       (br_if $done (i32.ge_u (local.get $i) (local.get $len)))\n\
+             \x20       (if (i32.ne\n\
+             \x20             (array.get_u $str (local.get $a) (local.get $i))\n\
+             \x20             (array.get_u $str (local.get $b) (local.get $i)))\n\
+             \x20         (then (return (i32.const 0))))\n\
+             \x20       (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+             \x20       (br $cmp)))\n\
+             \x20   (i32.const 1))\n\n\
+             \x20 (func $str_cmp (param $a (ref $str)) (param $b (ref $str)) (result i32)\n\
+             \x20   (local $la i32)\n\
+             \x20   (local $lb i32)\n\
+             \x20   (local $min i32)\n\
+             \x20   (local $i i32)\n\
+             \x20   (local $ca i32)\n\
+             \x20   (local $cb i32)\n\
+             \x20   (if (ref.eq (local.get $a) (local.get $b))\n\
+             \x20     (then (return (i32.const 0))))\n\
+             \x20   (local.set $la (array.len (local.get $a)))\n\
+             \x20   (local.set $lb (array.len (local.get $b)))\n\
+             \x20   (local.set $min (select (local.get $la) (local.get $lb) (i32.lt_u (local.get $la) (local.get $lb))))\n\
+             \x20   (block $done\n\
+             \x20     (loop $cmp\n\
+             \x20       (br_if $done (i32.ge_u (local.get $i) (local.get $min)))\n\
+             \x20       (local.set $ca (array.get_u $str (local.get $a) (local.get $i)))\n\
+             \x20       (local.set $cb (array.get_u $str (local.get $b) (local.get $i)))\n\
+             \x20       (if (i32.lt_u (local.get $ca) (local.get $cb))\n\
+             \x20         (then (return (i32.const -1))))\n\
+             \x20       (if (i32.gt_u (local.get $ca) (local.get $cb))\n\
+             \x20         (then (return (i32.const 1))))\n\
+             \x20       (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+             \x20       (br $cmp)))\n\
+             \x20   (if (i32.lt_u (local.get $la) (local.get $lb))\n\
+             \x20     (then (return (i32.const -1))))\n\
+             \x20   (if (i32.gt_u (local.get $la) (local.get $lb))\n\
+             \x20     (then (return (i32.const 1))))\n\
+             \x20   (i32.const 0))\n\n\
+             \x20 (func $str_byte_at (param $s (ref $str)) (param $idx i64) (result i32)\n\
+             \x20   (if (i32.or\n\
+             \x20         (i64.lt_s (local.get $idx) (i64.const 0))\n\
+             \x20         (i64.ge_s (local.get $idx) (i64.extend_i32_u (array.len (local.get $s)))))\n\
+             \x20     (then (unreachable)))\n\
+             \x20   (array.get_u $str (local.get $s) (i32.wrap_i64 (local.get $idx))))\n\n\
+             \x20 (func $str_concat (param $a (ref $str)) (param $b (ref $str)) (result (ref $str))\n\
+             \x20   (local $la i32)\n\
+             \x20   (local $lb i32)\n\
+             \x20   (local $total i64)\n\
+             \x20   (local $dst (ref null $str))\n\
+             \x20   (local.set $la (array.len (local.get $a)))\n\
+             \x20   (local.set $lb (array.len (local.get $b)))\n\
+             \x20   (local.set $total (i64.add (i64.extend_i32_u (local.get $la)) (i64.extend_i32_u (local.get $lb))))\n\
+             \x20   (if (i64.gt_s (local.get $total) (i64.const 2147483647))\n\
+             \x20     (then (unreachable)))\n\
+             \x20   (local.set $dst (array.new_default $str (i32.wrap_i64 (local.get $total))))\n\
+             \x20   (array.copy $str $str (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $a) (i32.const 0) (local.get $la))\n\
+             \x20   (array.copy $str $str (ref.as_non_null (local.get $dst)) (local.get $la) (local.get $b) (i32.const 0) (local.get $lb))\n\
+             \x20   (ref.as_non_null (local.get $dst)))\n\n\
+             \x20 (func $str_slice (param $s (ref $str)) (param $start i64) (param $end i64) (result (ref $str))\n\
+             \x20   (local $len i64)\n\
+             \x20   (local $n i32)\n\
+             \x20   (local $dst (ref null $str))\n\
+             \x20   (local.set $len (i64.extend_i32_u (array.len (local.get $s))))\n\
+             \x20   (if (i32.or\n\
+             \x20         (i64.lt_s (local.get $start) (i64.const 0))\n\
+             \x20         (i32.or\n\
+             \x20           (i64.lt_s (local.get $end) (local.get $start))\n\
+             \x20           (i64.gt_s (local.get $end) (local.get $len))))\n\
+             \x20     (then (unreachable)))\n\
+             \x20   (local.set $n (i32.wrap_i64 (i64.sub (local.get $end) (local.get $start))))\n\
+             \x20   (local.set $dst (array.new_default $str (local.get $n)))\n\
+             \x20   (array.copy $str $str (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $s) (i32.wrap_i64 (local.get $start)) (local.get $n))\n\
+             \x20   (ref.as_non_null (local.get $dst)))\n\n\
+             \x20 (func $print_str (param $s (ref $str))\n\
+             \x20   (local $len i32)\n\
+             \x20   (local $off i32)\n\
+             \x20   (local $chunk i32)\n\
+             \x20   (local $i i32)\n\
+             \x20   (local.set $len (array.len (local.get $s)))\n\
+             \x20   (block $done\n\
+             \x20     (loop $chunks\n\
+             \x20       (br_if $done (i32.ge_u (local.get $off) (local.get $len)))\n\
+             \x20       (local.set $chunk (i32.sub (local.get $len) (local.get $off)))\n\
+             \x20       (if (i32.gt_u (local.get $chunk) (i32.const 65472))\n\
+             \x20         (then (local.set $chunk (i32.const 65472))))\n\
+             \x20       (local.set $i (i32.const 0))\n\
+             \x20       (block $copy_done\n\
+             \x20         (loop $copy\n\
+             \x20           (br_if $copy_done (i32.ge_u (local.get $i) (local.get $chunk)))\n\
+             \x20           (i32.store8\n\
+             \x20             (i32.add (i32.const 64) (local.get $i))\n\
+             \x20             (array.get_u $str (local.get $s) (i32.add (local.get $off) (local.get $i))))\n\
+             \x20           (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+             \x20           (br $copy)))\n\
+             \x20       (i32.store (i32.const 0) (i32.const 64))\n\
+             \x20       (i32.store (i32.const 4) (local.get $chunk))\n\
+             \x20       (drop (call $fd_write\n\
+             \x20         (i32.const 1)\n\
+             \x20         (i32.const 0)\n\
+             \x20         (i32.const 1)\n\
+             \x20         (i32.const 12)))\n\
+             \x20       (local.set $off (i32.add (local.get $off) (local.get $chunk)))\n\
+             \x20       (br $chunks))))\n\n\
+             \x20 (func $println (param $s (ref $str))\n\
+             \x20   (call $print_str (local.get $s))\n\
+             \x20   (return_call $print_char (i32.const 10)))\n\n",
+        );
+    }
+
+    fn emit_array_helper(&mut self, helper: ArrayHelper) {
+        let fname = array_helper_name(helper);
+        match helper {
+            ArrayHelper::Make(ArrayTarget::Typed(ArrayId(id))) => {
+                let elem_ty = format_val_type(self.module.arrays[id].elem_wasm);
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $n i64) (param $val {elem_ty}) (result (ref $arr_{id}))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $n) (i64.const 0)) (i64.gt_s (local.get $n) (i64.const 2147483647)))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (array.new $arr_{id} (local.get $val) (i32.wrap_i64 (local.get $n))))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Make(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $n i64) (result (ref $arr_unit))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $n) (i64.const 0)) (i64.gt_s (local.get $n) (i64.const 2147483647)))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (struct.new $arr_unit (i32.wrap_i64 (local.get $n))))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Init(ArrayTarget::Typed(ArrayId(id)), SigId(sid)) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $n i64) (param $f (ref $clo_{sid})) (result (ref $arr_{id}))\n\
+                     \x20   (local $len i32)\n\
+                     \x20   (local $i i32)\n\
+                     \x20   (local $dst (ref null $arr_{id}))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $n) (i64.const 0)) (i64.gt_s (local.get $n) (i64.const 2147483647)))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $len (i32.wrap_i64 (local.get $n)))\n\
+                     \x20   (local.set $dst (array.new_default $arr_{id} (local.get $len)))\n\
+                     \x20   (block $done\n\
+                     \x20     (loop $fill\n\
+                     \x20       (br_if $done (i32.ge_u (local.get $i) (local.get $len)))\n\
+                     \x20       (array.set $arr_{id}\n\
+                     \x20         (ref.as_non_null (local.get $dst))\n\
+                     \x20         (local.get $i)\n\
+                     \x20         (call_ref $fn_{sid}\n\
+                     \x20           (local.get $f)\n\
+                     \x20           (i64.extend_i32_u (local.get $i))\n\
+                     \x20           (struct.get $clo_{sid} $code (local.get $f))))\n\
+                     \x20       (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+                     \x20       (br $fill)))\n\
+                     \x20   (ref.as_non_null (local.get $dst)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Init(ArrayTarget::Unit, SigId(sid)) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $n i64) (param $f (ref $clo_{sid})) (result (ref $arr_unit))\n\
+                     \x20   (local $len i32)\n\
+                     \x20   (local $i i32)\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $n) (i64.const 0)) (i64.gt_s (local.get $n) (i64.const 2147483647)))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $len (i32.wrap_i64 (local.get $n)))\n\
+                     \x20   (block $done\n\
+                     \x20     (loop $fill\n\
+                     \x20       (br_if $done (i32.ge_u (local.get $i) (local.get $len)))\n\
+                     \x20       (call_ref $fn_{sid}\n\
+                     \x20         (local.get $f)\n\
+                     \x20         (i64.extend_i32_u (local.get $i))\n\
+                     \x20         (struct.get $clo_{sid} $code (local.get $f)))\n\
+                     \x20       (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+                     \x20       (br $fill)))\n\
+                     \x20   (struct.new $arr_unit (local.get $len)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Get(ArrayTarget::Typed(ArrayId(id))) => {
+                let elem_wasm = self.module.arrays[id].elem_wasm;
+                let elem_ty = format_val_type(elem_wasm);
+                let read_expr = if elem_wasm.is_gc_ref() {
+                    format!(
+                        "(ref.as_non_null (array.get $arr_{id} (local.get $a) (i32.wrap_i64 (local.get $idx))))"
+                    )
+                } else {
+                    format!("(array.get $arr_{id} (local.get $a) (i32.wrap_i64 (local.get $idx)))")
+                };
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_{id})) (param $idx i64) (result {elem_ty})\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $idx) (i64.const 0)) (i64.ge_s (local.get $idx) (i64.extend_i32_u (array.len (local.get $a)))))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   {read_expr})\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Get(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_unit)) (param $idx i64)\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $idx) (i64.const 0)) (i64.ge_s (local.get $idx) (i64.extend_i32_u (struct.get $arr_unit $len (local.get $a)))))\n\
+                     \x20     (then (unreachable))))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Set(ArrayTarget::Typed(ArrayId(id))) => {
+                let elem_ty = format_val_type(self.module.arrays[id].elem_wasm);
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_{id})) (param $idx i64) (param $val {elem_ty}) (result (ref $arr_{id}))\n\
+                     \x20   (local $len i32)\n\
+                     \x20   (local $dst (ref null $arr_{id}))\n\
+                     \x20   (local.set $len (array.len (local.get $a)))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $idx) (i64.const 0)) (i64.ge_s (local.get $idx) (i64.extend_i32_u (local.get $len))))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $dst (array.new_default $arr_{id} (local.get $len)))\n\
+                     \x20   (array.copy $arr_{id} $arr_{id} (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $a) (i32.const 0) (local.get $len))\n\
+                     \x20   (array.set $arr_{id} (ref.as_non_null (local.get $dst)) (i32.wrap_i64 (local.get $idx)) (local.get $val))\n\
+                     \x20   (ref.as_non_null (local.get $dst)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Set(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_unit)) (param $idx i64) (result (ref $arr_unit))\n\
+                     \x20   (local $len i32)\n\
+                     \x20   (local.set $len (struct.get $arr_unit $len (local.get $a)))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $idx) (i64.const 0)) (i64.ge_s (local.get $idx) (i64.extend_i32_u (local.get $len))))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (struct.new $arr_unit (local.get $len)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Slice(ArrayTarget::Typed(ArrayId(id))) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_{id})) (param $start i64) (param $end i64) (result (ref $arr_{id}))\n\
+                     \x20   (local $len i64)\n\
+                     \x20   (local $n i32)\n\
+                     \x20   (local $dst (ref null $arr_{id}))\n\
+                     \x20   (local.set $len (i64.extend_i32_u (array.len (local.get $a))))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $start) (i64.const 0)) (i32.or (i64.lt_s (local.get $end) (local.get $start)) (i64.gt_s (local.get $end) (local.get $len))))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $n (i32.wrap_i64 (i64.sub (local.get $end) (local.get $start))))\n\
+                     \x20   (local.set $dst (array.new_default $arr_{id} (local.get $n)))\n\
+                     \x20   (array.copy $arr_{id} $arr_{id} (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $a) (i32.wrap_i64 (local.get $start)) (local.get $n))\n\
+                     \x20   (ref.as_non_null (local.get $dst)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Slice(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_unit)) (param $start i64) (param $end i64) (result (ref $arr_unit))\n\
+                     \x20   (local $len i64)\n\
+                     \x20   (local.set $len (i64.extend_i32_u (struct.get $arr_unit $len (local.get $a))))\n\
+                     \x20   (if (i32.or (i64.lt_s (local.get $start) (i64.const 0)) (i32.or (i64.lt_s (local.get $end) (local.get $start)) (i64.gt_s (local.get $end) (local.get $len))))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (struct.new $arr_unit (i32.wrap_i64 (i64.sub (local.get $end) (local.get $start)))))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Concat(ArrayTarget::Typed(ArrayId(id))) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_{id})) (param $b (ref $arr_{id})) (result (ref $arr_{id}))\n\
+                     \x20   (local $la i32)\n\
+                     \x20   (local $lb i32)\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local $dst (ref null $arr_{id}))\n\
+                     \x20   (local.set $la (array.len (local.get $a)))\n\
+                     \x20   (local.set $lb (array.len (local.get $b)))\n\
+                     \x20   (local.set $total (i64.add (i64.extend_i32_u (local.get $la)) (i64.extend_i32_u (local.get $lb))))\n\
+                     \x20   (if (i64.gt_s (local.get $total) (i64.const 2147483647))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $dst (array.new_default $arr_{id} (i32.wrap_i64 (local.get $total))))\n\
+                     \x20   (array.copy $arr_{id} $arr_{id} (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $a) (i32.const 0) (local.get $la))\n\
+                     \x20   (array.copy $arr_{id} $arr_{id} (ref.as_non_null (local.get $dst)) (local.get $la) (local.get $b) (i32.const 0) (local.get $lb))\n\
+                     \x20   (ref.as_non_null (local.get $dst)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Concat(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_unit)) (param $b (ref $arr_unit)) (result (ref $arr_unit))\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local.set $total (i64.add (i64.extend_i32_u (struct.get $arr_unit $len (local.get $a))) (i64.extend_i32_u (struct.get $arr_unit $len (local.get $b)))))\n\
+                     \x20   (if (i64.gt_s (local.get $total) (i64.const 2147483647))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (struct.new $arr_unit (i32.wrap_i64 (local.get $total))))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Push(ArrayTarget::Typed(ArrayId(id))) => {
+                let elem_ty = format_val_type(self.module.arrays[id].elem_wasm);
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_{id})) (param $val {elem_ty}) (result (ref $arr_{id}))\n\
+                     \x20   (local $la i32)\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local $dst (ref null $arr_{id}))\n\
+                     \x20   (local.set $la (array.len (local.get $a)))\n\
+                     \x20   (local.set $total (i64.add (i64.extend_i32_u (local.get $la)) (i64.const 1)))\n\
+                     \x20   (if (i64.gt_s (local.get $total) (i64.const 2147483647))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (local.set $dst (array.new_default $arr_{id} (i32.wrap_i64 (local.get $total))))\n\
+                     \x20   (array.copy $arr_{id} $arr_{id} (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $a) (i32.const 0) (local.get $la))\n\
+                     \x20   (array.set $arr_{id} (ref.as_non_null (local.get $dst)) (local.get $la) (local.get $val))\n\
+                     \x20   (ref.as_non_null (local.get $dst)))\n"
+                )
+                .unwrap();
+            }
+            ArrayHelper::Push(ArrayTarget::Unit) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref $arr_unit)) (result (ref $arr_unit))\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local.set $total (i64.add (i64.extend_i32_u (struct.get $arr_unit $len (local.get $a))) (i64.const 1)))\n\
+                     \x20   (if (i64.gt_s (local.get $total) (i64.const 2147483647))\n\
+                     \x20     (then (unreachable)))\n\
+                     \x20   (struct.new $arr_unit (i32.wrap_i64 (local.get $total))))\n"
+                )
+                .unwrap();
+            }
+        }
     }
 
     fn func_wat_name(&self, id: FuncId) -> String {
@@ -322,6 +741,16 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 writeln!(self.out, "f64.const {}", format_f64(*v)).unwrap();
             }
+            LoweredExprKind::StrLit(StrLitId(id)) => {
+                self.indent(indent);
+                writeln!(self.out, "global.get $g_str_{id}").unwrap();
+                self.indent(indent);
+                self.out.push_str("ref.as_non_null\n");
+            }
+            LoweredExprKind::NullRef(wty) => {
+                self.indent(indent);
+                writeln!(self.out, "ref.null {}", format_heap_type(*wty)).unwrap();
+            }
             LoweredExprKind::LocalGet(lid) => {
                 self.emit_local_get(*lid, nullable_locals, indent);
             }
@@ -329,6 +758,7 @@ impl<'a> WatEmitter<'a> {
                 env_local,
                 subtype_id,
                 field_index,
+                nullable,
             } => {
                 self.indent(indent);
                 writeln!(self.out, "local.get $l{}", env_local.0).unwrap();
@@ -342,6 +772,50 @@ impl<'a> WatEmitter<'a> {
                     field_index - 1
                 )
                 .unwrap();
+                if *nullable {
+                    self.indent(indent);
+                    self.out.push_str("ref.as_non_null\n");
+                }
+            }
+            LoweredExprKind::MakeArray { target, args } => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                match target {
+                    ArrayTarget::Typed(ArrayId(id)) => {
+                        self.indent(indent);
+                        writeln!(self.out, "array.new_fixed $arr_{id} {}", args.len()).unwrap();
+                    }
+                    ArrayTarget::Unit => {
+                        self.indent(indent);
+                        writeln!(self.out, "i32.const {}", args.len()).unwrap();
+                        self.indent(indent);
+                        self.out.push_str("struct.new $arr_unit\n");
+                    }
+                }
+            }
+            LoweredExprKind::ArrayLen { target, arg } => {
+                self.emit_expr(arg, false, nullable_locals, indent);
+                match target {
+                    ArrayTarget::Typed(_) => {
+                        self.indent(indent);
+                        self.out.push_str("array.len\n");
+                    }
+                    ArrayTarget::Unit => {
+                        self.indent(indent);
+                        self.out.push_str("struct.get $arr_unit $len\n");
+                    }
+                }
+                self.indent(indent);
+                self.out.push_str("i64.extend_i32_u\n");
+            }
+            LoweredExprKind::ArrayHelperCall { helper, args } => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} {}", array_helper_name(*helper)).unwrap();
             }
             LoweredExprKind::MakeTuple { tuple_id, args } => {
                 for arg in args {
@@ -452,6 +926,41 @@ impl<'a> WatEmitter<'a> {
                         writeln!(self.out, "local.set $l{}", lid.0).unwrap();
                     }
                 }
+                self.emit_seq(body, in_tail, nullable_locals, indent);
+            }
+            LoweredExprKind::LetRec {
+                allocs,
+                backpatches,
+                body,
+            } => {
+                // Phase 1: allocate all closures (sibling capture slots start as null)
+                for (lid, subtype_id, func_id, captures) in allocs {
+                    self.indent(indent);
+                    writeln!(self.out, "ref.func {}", self.func_wat_name(*func_id)).unwrap();
+                    for cap in captures {
+                        self.emit_expr(cap, false, nullable_locals, indent);
+                    }
+                    self.indent(indent);
+                    writeln!(self.out, "struct.new $clo_sub_{}", subtype_id.0).unwrap();
+                    self.indent(indent);
+                    writeln!(self.out, "local.set $l{}", lid.0).unwrap();
+                }
+                // Phase 2: backpatch sibling capture fields before body runs
+                for (target_lid, subtype_id, cap_idx, source_lid) in backpatches {
+                    self.emit_local_get(*target_lid, nullable_locals, indent);
+                    self.indent(indent);
+                    writeln!(self.out, "ref.cast (ref $clo_sub_{})", subtype_id.0).unwrap();
+                    self.indent(indent);
+                    writeln!(self.out, "local.get $l{}", source_lid.0).unwrap();
+                    self.indent(indent);
+                    writeln!(
+                        self.out,
+                        "struct.set $clo_sub_{} $cap{cap_idx}",
+                        subtype_id.0
+                    )
+                    .unwrap();
+                }
+                // Phase 3: evaluate body
                 self.emit_seq(body, in_tail, nullable_locals, indent);
             }
             LoweredExprKind::If {
@@ -588,6 +1097,20 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "f64.const {}", format_f64(*v)).unwrap();
                 self.indent(indent);
                 self.out.push_str("f64.ne\n");
+                self.indent(indent);
+                writeln!(self.out, "br_if {fail_label}").unwrap();
+            }
+            LoweredPattern::StrLit(StrLitId(id)) => {
+                let src = target.expect("str literal pattern requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "global.get $g_str_{id}").unwrap();
+                self.indent(indent);
+                self.out.push_str("ref.as_non_null\n");
+                self.indent(indent);
+                self.out.push_str("call $str_eq\n");
+                self.indent(indent);
+                self.out.push_str("i32.eqz\n");
                 self.indent(indent);
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
@@ -732,6 +1255,81 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 self.out.push_str("end\n");
             }
+            Builtin::StrLen => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("array.len\n");
+                self.indent(indent);
+                self.out.push_str("i64.extend_i32_u\n");
+            }
+            Builtin::StrByteAt => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $str_byte_at").unwrap();
+            }
+            Builtin::StrConcat => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $str_concat").unwrap();
+            }
+            Builtin::StrSlice => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.emit_expr(&args[2], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $str_slice").unwrap();
+            }
+            Builtin::PrintStr => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $print_str").unwrap();
+            }
+            Builtin::Println => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $println").unwrap();
+            }
+            Builtin::Eq if *operand_ty == ConcreteType::Str => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $str_eq").unwrap();
+            }
+            Builtin::Ne if *operand_ty == ConcreteType::Str => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("call $str_eq\n");
+                self.indent(indent);
+                self.out.push_str("i32.eqz\n");
+            }
+            Builtin::Lt | Builtin::Le | Builtin::Gt | Builtin::Ge
+                if *operand_ty == ConcreteType::Str =>
+            {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("call $str_cmp\n");
+                self.indent(indent);
+                self.out.push_str("i32.const 0\n");
+                self.indent(indent);
+                let cmp = match builtin {
+                    Builtin::Lt => "i32.lt_s",
+                    Builtin::Le => "i32.le_s",
+                    Builtin::Gt => "i32.gt_s",
+                    Builtin::Ge => "i32.ge_s",
+                    _ => unreachable!(),
+                };
+                writeln!(self.out, "{cmp}").unwrap();
+            }
             Builtin::Not => {
                 self.emit_expr(&args[0], false, nullable_locals, indent);
                 self.indent(indent);
@@ -851,6 +1449,48 @@ impl<'a> WatEmitter<'a> {
     }
 }
 
+fn array_helper_name(helper: ArrayHelper) -> String {
+    let prefix = |t: ArrayTarget| match t {
+        ArrayTarget::Typed(ArrayId(id)) => format!("$arr_{id}"),
+        ArrayTarget::Unit => "$arr_unit".to_string(),
+    };
+    match helper {
+        ArrayHelper::Make(t) => format!("{}_make", prefix(t)),
+        ArrayHelper::Init(t, SigId(sid)) => format!("{}_init_s{sid}", prefix(t)),
+        ArrayHelper::Get(t) => format!("{}_get", prefix(t)),
+        ArrayHelper::Set(t) => format!("{}_set", prefix(t)),
+        ArrayHelper::Slice(t) => format!("{}_slice", prefix(t)),
+        ArrayHelper::Concat(t) => format!("{}_concat", prefix(t)),
+        ArrayHelper::Push(t) => format!("{}_push", prefix(t)),
+    }
+}
+
+fn format_wat_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\' {
+            out.push(b as char);
+        } else {
+            write!(out, "\\{b:02x}").unwrap();
+        }
+    }
+    out
+}
+
+fn format_heap_type(ty: WasmValType) -> String {
+    match ty {
+        WasmValType::ClosureRef(SigId(id)) => format!("$clo_{id}"),
+        WasmValType::TupleRef(TupleId(id)) => format!("$tup_{id}"),
+        WasmValType::RecordRef(RecordId(id)) => format!("$rec_{id}"),
+        WasmValType::AdtRef(AdtId(id)) => format!("$adt_{id}"),
+        WasmValType::AdtVariantRef(AdtId(id), v) => format!("$adt_{id}_v{v}"),
+        WasmValType::StrRef => "$str".into(),
+        WasmValType::ArrayRef(ArrayId(id)) => format!("$arr_{id}"),
+        WasmValType::UnitArrayRef => "$arr_unit".into(),
+        _ => unreachable!("non-GC type `{ty:?}` has no heap type"),
+    }
+}
+
 fn format_val_type(ty: WasmValType) -> String {
     match ty {
         WasmValType::I32 => "i32".into(),
@@ -862,6 +1502,9 @@ fn format_val_type(ty: WasmValType) -> String {
         WasmValType::RecordRef(RecordId(id)) => format!("(ref $rec_{id})"),
         WasmValType::AdtRef(AdtId(id)) => format!("(ref $adt_{id})"),
         WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref $adt_{id}_v{v})"),
+        WasmValType::StrRef => "(ref $str)".into(),
+        WasmValType::ArrayRef(ArrayId(id)) => format!("(ref $arr_{id})"),
+        WasmValType::UnitArrayRef => "(ref $arr_unit)".into(),
     }
 }
 
@@ -876,6 +1519,9 @@ fn format_local_type(ty: WasmValType) -> String {
         WasmValType::RecordRef(RecordId(id)) => format!("(ref null $rec_{id})"),
         WasmValType::AdtRef(AdtId(id)) => format!("(ref null $adt_{id})"),
         WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref null $adt_{id}_v{v})"),
+        WasmValType::StrRef => "(ref null $str)".into(),
+        WasmValType::ArrayRef(ArrayId(id)) => format!("(ref null $arr_{id})"),
+        WasmValType::UnitArrayRef => "(ref null $arr_unit)".into(),
     }
 }
 

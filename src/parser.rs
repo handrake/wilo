@@ -1,6 +1,6 @@
 use crate::ast::{
-    AdtDef, Defn, Expr, FieldAccess, LetBinding, MatchArm, Param, Pattern, PrimType, Program,
-    RecordDef, RecordField, TypeExpr, VariantDef,
+    AdtDef, Defn, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType,
+    Program, RecordDef, RecordField, TypeExpr, VariantDef,
 };
 use crate::lexer::{Token, tokenize};
 use crate::span::{CompileError, Span, Spanned};
@@ -291,6 +291,7 @@ impl Parser {
                     "bool" => Some(PrimType::Bool),
                     "char" => Some(PrimType::Char),
                     "unit" => Some(PrimType::Unit),
+                    "str" => Some(PrimType::Str),
                     _ => None,
                 };
                 if let Some(p) = prim {
@@ -330,6 +331,24 @@ impl Parser {
                             ));
                         }
                         Ok(TypeExpr::Tuple(elems))
+                    }
+                    "array" => {
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                            args.push(self.parse_type_expr()?);
+                        }
+                        let close = self.expect_token(Token::RParen, "`)` in array type")?;
+                        if args.len() != 1 {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "`array` type expects exactly 1 element type, found {}",
+                                    args.len()
+                                ),
+                                open.merge(close),
+                            ));
+                        }
+                        Ok(TypeExpr::Array(Box::new(args.pop().unwrap())))
                     }
                     _ => {
                         let mut args = Vec::new();
@@ -372,6 +391,7 @@ impl Parser {
             Token::Int(v, w) => Ok(Spanned::new(Expr::IntLit(v, w), tok.span)),
             Token::Float(v, w) => Ok(Spanned::new(Expr::FloatLit(v, w), tok.span)),
             Token::Char(c) => Ok(Spanned::new(Expr::CharLit(c), tok.span)),
+            Token::Str(s) => Ok(Spanned::new(Expr::StrLit(s), tok.span)),
             Token::Ident(s) => match s.as_str() {
                 "true" => Ok(Spanned::new(Expr::BoolLit(true), tok.span)),
                 "false" => Ok(Spanned::new(Expr::BoolLit(false), tok.span)),
@@ -394,6 +414,14 @@ impl Parser {
                 "let" => {
                     self.next();
                     return self.parse_let(open);
+                }
+                "letrec" => {
+                    self.next();
+                    return self.parse_letrec(open);
+                }
+                "array" => {
+                    self.next();
+                    return self.parse_array_expr(open);
                 }
                 "fn" => {
                     self.next();
@@ -589,6 +617,7 @@ impl Parser {
             Token::Int(v, w) => Ok(Spanned::new(Pattern::IntLit(v, w), tok.span)),
             Token::Float(v, w) => Ok(Spanned::new(Pattern::FloatLit(v, w), tok.span)),
             Token::Char(c) => Ok(Spanned::new(Pattern::CharLit(c), tok.span)),
+            Token::Str(s) => Ok(Spanned::new(Pattern::StrLit(s), tok.span)),
             Token::Ident(s) => match s.as_str() {
                 "_" => Ok(Spanned::new(Pattern::Wildcard, tok.span)),
                 "true" => Ok(Spanned::new(Pattern::BoolLit(true), tok.span)),
@@ -665,6 +694,74 @@ impl Parser {
             Expr::Let { bindings, body },
             open.merge(close),
         ))
+    }
+
+    fn parse_letrec(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        self.expect_token(Token::LBracket, "`[` for `letrec` bindings")?;
+        let mut bindings = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+                let caret = self.next().unwrap().span;
+                let t = self.parse_type_expr()?;
+                (Some(t), Some(caret))
+            } else {
+                (None, None)
+            };
+            let (name, name_span) = self.expect_ident("binding name in `letrec`")?;
+            let value = self.parse_expr()?;
+            let fn_span = value.span;
+            let Expr::Fn {
+                params,
+                ret_ty,
+                body,
+            } = value.node
+            else {
+                return Err(CompileError::new(
+                    "parse",
+                    format!(
+                        "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
+                    ),
+                    fn_span,
+                ));
+            };
+            let span = ty_start.unwrap_or(name_span).merge(fn_span);
+            bindings.push(LetRecBinding {
+                name,
+                ty,
+                params,
+                ret_ty,
+                body,
+                fn_span,
+                span,
+            });
+        }
+        self.expect_token(Token::RBracket, "`]` to close `letrec` bindings")?;
+
+        let mut body = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            body.push(self.parse_expr()?);
+        }
+        if body.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`letrec` requires at least one body expression",
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `letrec`")?;
+        Ok(Spanned::new(
+            Expr::LetRec { bindings, body },
+            open.merge(close),
+        ))
+    }
+
+    fn parse_array_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let mut elems = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            elems.push(self.parse_expr()?);
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `array`")?;
+        Ok(Spanned::new(Expr::Array(elems), open.merge(close)))
     }
 
     fn parse_fn(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
@@ -882,6 +979,19 @@ mod tests {
             (
                 "(defn main [] (match t [(tuple x) x]))",
                 "at least 2 sub-patterns",
+            ),
+            (
+                "(defn main [] (letrec [x 42] x))",
+                "must be a `(fn [...] ...)` expression",
+            ),
+            (
+                "(defn main [] (letrec [f (fn [x] x)]))",
+                "at least one body",
+            ),
+            ("(defn f [^(array) x] x)", "expects exactly 1 element type"),
+            (
+                "(defn f [^(array i64 bool) x] x)",
+                "expects exactly 1 element type",
             ),
         ];
 

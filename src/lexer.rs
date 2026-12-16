@@ -11,6 +11,7 @@ pub enum Token {
     Int(i128, Option<IntWidth>),
     Float(f64, Option<FloatWidth>),
     Char(char),
+    Str(String),
     Ident(String),
 }
 
@@ -54,6 +55,135 @@ pub fn tokenize(source: &str) -> Result<Vec<Spanned<Token>>, CompileError> {
             b'^' => {
                 tokens.push(Spanned::new(Token::Caret, Span::new(i, i + 1)));
                 i += 1;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                let mut buf = String::new();
+                let mut closed = false;
+                while i < len {
+                    match bytes[i] {
+                        b'"' => {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                        b'\\' => {
+                            let esc_start = i;
+                            i += 1;
+                            if i >= len {
+                                return Err(CompileError::new(
+                                    "lex",
+                                    "unterminated string literal",
+                                    Span::new(start, i),
+                                ));
+                            }
+                            match bytes[i] {
+                                b'"' => {
+                                    buf.push('"');
+                                    i += 1;
+                                }
+                                b'\\' => {
+                                    buf.push('\\');
+                                    i += 1;
+                                }
+                                b'n' => {
+                                    buf.push('\n');
+                                    i += 1;
+                                }
+                                b'r' => {
+                                    buf.push('\r');
+                                    i += 1;
+                                }
+                                b't' => {
+                                    buf.push('\t');
+                                    i += 1;
+                                }
+                                b'0' => {
+                                    buf.push('\0');
+                                    i += 1;
+                                }
+                                b'u' => {
+                                    i += 1;
+                                    if i >= len || bytes[i] != b'{' {
+                                        return Err(CompileError::new(
+                                            "lex",
+                                            "expected `{` after `\\u` in string escape",
+                                            Span::new(esc_start, i.min(len)),
+                                        ));
+                                    }
+                                    i += 1;
+                                    let hex_start = i;
+                                    while i < len && bytes[i] != b'}' {
+                                        if !bytes[i].is_ascii_hexdigit() {
+                                            return Err(CompileError::new(
+                                                "lex",
+                                                "invalid hex digit in `\\u{...}` string escape",
+                                                Span::new(esc_start, i + 1),
+                                            ));
+                                        }
+                                        i += 1;
+                                    }
+                                    if i >= len {
+                                        return Err(CompileError::new(
+                                            "lex",
+                                            "unterminated `\\u{...}` escape in string literal",
+                                            Span::new(esc_start, i),
+                                        ));
+                                    }
+                                    let hex = &source[hex_start..i];
+                                    i += 1; // consume '}'
+                                    if hex.is_empty() || hex.len() > 6 {
+                                        return Err(CompileError::new(
+                                            "lex",
+                                            format!(
+                                                "`\\u{{{hex}}}` escape requires 1 to 6 hex digits"
+                                            ),
+                                            Span::new(esc_start, i),
+                                        ));
+                                    }
+                                    let code = u32::from_str_radix(hex, 16).map_err(|_| {
+                                        CompileError::new(
+                                            "lex",
+                                            format!("invalid Unicode escape `\\u{{{hex}}}`"),
+                                            Span::new(esc_start, i),
+                                        )
+                                    })?;
+                                    let ch = char::from_u32(code).ok_or_else(|| {
+                                        CompileError::new(
+                                            "lex",
+                                            format!("invalid Unicode scalar value `\\u{{{hex}}}`"),
+                                            Span::new(esc_start, i),
+                                        )
+                                    })?;
+                                    buf.push(ch);
+                                }
+                                _ => {
+                                    let bad = source[i..].chars().next().unwrap();
+                                    let end = i + bad.len_utf8();
+                                    return Err(CompileError::new(
+                                        "lex",
+                                        format!("unknown string escape `\\{bad}`"),
+                                        Span::new(esc_start, end),
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {
+                            let ch = source[i..].chars().next().unwrap();
+                            buf.push(ch);
+                            i += ch.len_utf8();
+                        }
+                    }
+                }
+                if !closed {
+                    return Err(CompileError::new(
+                        "lex",
+                        "unterminated string literal",
+                        Span::new(start, i),
+                    ));
+                }
+                tokens.push(Spanned::new(Token::Str(buf), Span::new(start, i)));
             }
             b'\\' => {
                 let start = i;
@@ -119,7 +249,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Spanned<Token>>, CompileError> {
 }
 
 fn is_delimiter(b: u8) -> bool {
-    b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b';' | b',' | b'^')
+    b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b';' | b',' | b'^' | b'"')
 }
 
 fn classify_atom(slice: &str, span: Span) -> Result<Token, CompileError> {
@@ -269,5 +399,39 @@ mod tests {
         let err = tokenize("1.2.3").unwrap_err();
         assert_eq!(err.stage, "lex");
         assert!(err.message.contains("invalid float"));
+    }
+
+    #[test]
+    fn string_literals_and_escapes() {
+        assert_eq!(
+            kinds(r#""" "hello\n\t\r\0\"\\" "안녕 \u{1F600} \u{41}""#),
+            vec![
+                Token::Str("".into()),
+                Token::Str("hello\n\t\r\0\"\\".into()),
+                Token::Str("안녕 😀 A".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn lexer_rejects_malformed_strings() {
+        for (src, substr) in [
+            (r#""unterminated"#, "unterminated string"),
+            (r#""bad\x""#, "unknown string escape"),
+            (r#""bad\u1234""#, "expected `{`"),
+            (r#""bad\u{}""#, "1 to 6 hex digits"),
+            (r#""bad\u{D800}""#, "invalid Unicode scalar"),
+            (r#""bad\u{110000}""#, "invalid Unicode scalar"),
+            (r#""bad\u{123g}""#, "invalid hex digit"),
+            (r#""bad\u{12"#, "unterminated `\\u{...}`"),
+        ] {
+            let err = tokenize(src).unwrap_err();
+            assert_eq!(err.stage, "lex", "src: {src}");
+            assert!(
+                err.message.contains(substr),
+                "src: {src}\nexpected `{substr}` in `{}`",
+                err.message
+            );
+        }
     }
 }

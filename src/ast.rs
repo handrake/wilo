@@ -9,6 +9,7 @@ pub enum PrimType {
     Bool,
     Char,
     Unit,
+    Str,
 }
 
 impl PrimType {
@@ -21,6 +22,7 @@ impl PrimType {
             PrimType::Bool => "bool",
             PrimType::Char => "char",
             PrimType::Unit => "unit",
+            PrimType::Str => "str",
         }
     }
 }
@@ -42,6 +44,7 @@ pub enum TypeExpr {
     Prim(PrimType),
     Func(Vec<TypeExpr>, Box<TypeExpr>),
     Tuple(Vec<TypeExpr>),
+    Array(Box<TypeExpr>),
     Named(String, Vec<TypeExpr>, Span),
 }
 
@@ -57,6 +60,17 @@ pub struct LetBinding {
     pub name: String,
     pub ty: Option<TypeExpr>,
     pub value: Spanned<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LetRecBinding {
+    pub name: String,
+    pub ty: Option<TypeExpr>,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub body: Vec<Spanned<Expr>>,
+    pub fn_span: Span,
     pub span: Span,
 }
 
@@ -113,6 +127,7 @@ pub enum Pattern {
     FloatLit(f64, Option<FloatWidth>),
     BoolLit(bool),
     CharLit(char),
+    StrLit(String),
     NilLit,
     Tuple(Vec<Spanned<Pattern>>),
     Ctor {
@@ -134,6 +149,7 @@ pub enum Expr {
     FloatLit(f64, Option<FloatWidth>),
     BoolLit(bool),
     CharLit(char),
+    StrLit(String),
     NilLit,
     Var(String),
     Tuple(Vec<Spanned<Expr>>),
@@ -149,6 +165,11 @@ pub enum Expr {
         bindings: Vec<LetBinding>,
         body: Vec<Spanned<Expr>>,
     },
+    LetRec {
+        bindings: Vec<LetRecBinding>,
+        body: Vec<Spanned<Expr>>,
+    },
+    Array(Vec<Spanned<Expr>>),
     Fn {
         params: Vec<Param>,
         ret_ty: Option<TypeExpr>,
