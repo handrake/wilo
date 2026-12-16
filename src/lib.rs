@@ -2,7 +2,9 @@ pub mod ast;
 pub mod emit_wat;
 pub mod lexer;
 pub mod lower;
+pub mod macro_expand;
 pub mod parser;
+pub mod sexpr;
 pub mod span;
 pub mod typecheck;
 pub mod types;
@@ -22,16 +24,37 @@ impl SourceFileError {
     }
 }
 
+pub fn expand_to_source(source: &str) -> Result<String, CompileError> {
+    let forms = sexpr::read(source)?;
+    let expanded = macro_expand::expand(&forms)?;
+    Ok(sexpr::format_program(&expanded))
+}
+
 pub fn compile_to_wat(source: &str) -> Result<String, CompileError> {
-    let program = parser::parse(source)?;
+    let forms = sexpr::read(source)?;
+    let expanded = macro_expand::expand(&forms)?;
+    let program = parser::parse_sexprs(&expanded, source.len())?;
     let typed = typecheck::typecheck(&program)?;
     let lowered = lower::lower(&typed)?;
     Ok(emit_wat::emit_wat(&lowered))
 }
 
+/// Expands macros across one or more `(filename, source)` pairs and returns
+/// pretty-printed expanded Wilo source, preserving per-file diagnostics.
+pub fn expand_sources_to_source(sources: &[(&str, &str)]) -> Result<String, SourceFileError> {
+    run_multi_source(sources, expand_to_source)
+}
+
 /// Compiles one or more `(filename, source)` pairs as a single module,
 /// preserving per-file source locations in diagnostics.
 pub fn compile_sources_to_wat(sources: &[(&str, &str)]) -> Result<String, SourceFileError> {
+    run_multi_source(sources, compile_to_wat)
+}
+
+fn run_multi_source<F>(sources: &[(&str, &str)], f: F) -> Result<String, SourceFileError>
+where
+    F: Fn(&str) -> Result<String, CompileError>,
+{
     if sources.is_empty() {
         return Err(SourceFileError {
             filename: "<input>".to_string(),
@@ -42,16 +65,17 @@ pub fn compile_sources_to_wat(sources: &[(&str, &str)]) -> Result<String, Source
 
     if sources.len() == 1 {
         let (filename, source) = sources[0];
-        return compile_to_wat(source).map_err(|error| SourceFileError {
+        return f(source).map_err(|error| SourceFileError {
             filename: filename.to_string(),
             source: source.to_string(),
             error,
         });
     }
 
-    // Parse each file individually first so syntax/EOF errors report their exact file.
+    // Validate lexical and S-expression structure per file first so syntax/EOF errors
+    // point directly to the offending file without preventing cross-file macro usage.
     for &(filename, source) in sources {
-        if let Err(error) = parser::parse(source) {
+        if let Err(error) = sexpr::read(source) {
             return Err(SourceFileError {
                 filename: filename.to_string(),
                 source: source.to_string(),
@@ -73,7 +97,7 @@ pub fn compile_sources_to_wat(sources: &[(&str, &str)]) -> Result<String, Source
         ranges.push((filename, source, start, end));
     }
 
-    compile_to_wat(&combined).map_err(|mut error| {
+    f(&combined).map_err(|mut error| {
         let target = if error.span == Span::default() {
             // Spanless module-level errors (e.g. missing `main`) attribute to the last file.
             ranges.last().copied().unwrap()

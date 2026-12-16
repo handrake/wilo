@@ -94,11 +94,13 @@ Wilo compiles source files through a direct, lightweight pipeline:
 
 ```text
 Source (.wilo)
-  -> src/lexer.rs      Tokenization with source spans
-  -> src/parser.rs     Clojure-style S-expression AST parser
-  -> src/typecheck/    Constrained Rank-1 HM inference, SCCs, match exhaustiveness
-  -> src/lower/        Monomorphization, recursive GC type interning, closure lifting
-  -> src/emit_wat/     Direct WasmGC + tail-call WAT emission with WASI Preview 1 shim
+  -> src/lexer.rs         Tokenization with source spans
+  -> src/sexpr.rs         Token stream -> spanned SExpr tree (+ pretty-printer)
+  -> src/macro_expand.rs  Compile-time hygienic macro expansion (`defmacro`, `splice`)
+  -> src/parser.rs        Clojure-style S-expression AST parser
+  -> src/typecheck/       Constrained Rank-1 HM inference, SCCs, match exhaustiveness
+  -> src/lower/           Monomorphization, recursive GC type interning, closure lifting
+  -> src/emit_wat/        Direct WasmGC + tail-call WAT emission with WASI Preview 1 shim
 ```
 
 ### Repository Layout
@@ -117,7 +119,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-1: Core Language & WasmGC Compiler Architecture](docs/rfcs/rfc-1.md) — Implemented
 - [RFC-2: Compound Data (Tuples, Records, ADTs) & Pattern Matching](docs/rfcs/rfc-2.md) — Implemented
 - [RFC-3: Local Recursion (`letrec`), UTF-8 Strings (`str`), and Immutable Arrays (`(array T)`)](docs/rfcs/rfc-3.md) — Implemented
-- [RFC-4: Compile-Time Hygienic Macro Expansion (`defmacro`)](docs/rfcs/rfc-4.md) — Draft
+- [RFC-4: Compile-Time Hygienic Macro Expansion (`defmacro`)](docs/rfcs/rfc-4.md) — Implemented
 
 ## Contributing
 
