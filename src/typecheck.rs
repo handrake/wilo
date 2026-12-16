@@ -20,6 +20,9 @@ pub enum Builtin {
     Ge,
     Not,
     PrintChar,
+    PrintI64,
+    ClockNs,
+    Assert,
 }
 
 impl Builtin {
@@ -38,6 +41,9 @@ impl Builtin {
             ">=" => Some(Builtin::Ge),
             "not" => Some(Builtin::Not),
             "print-char" => Some(Builtin::PrintChar),
+            "print-i64" => Some(Builtin::PrintI64),
+            "clock-ns" => Some(Builtin::ClockNs),
+            "assert" => Some(Builtin::Assert),
             _ => None,
         }
     }
@@ -58,6 +64,9 @@ impl Builtin {
             Builtin::Ge => ">=",
             Builtin::Not => "not",
             Builtin::PrintChar => "print-char",
+            Builtin::PrintI64 => "print-i64",
+            Builtin::ClockNs => "clock-ns",
+            Builtin::Assert => "assert",
         }
     }
 }
@@ -356,6 +365,24 @@ impl TypeChecker {
             Builtin::PrintChar => (
                 Type::Func(
                     vec![Type::Prim(PrimType::Char)],
+                    Box::new(Type::Prim(PrimType::Unit)),
+                ),
+                vec![],
+            ),
+            Builtin::PrintI64 => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::I64)],
+                    Box::new(Type::Prim(PrimType::Unit)),
+                ),
+                vec![],
+            ),
+            Builtin::ClockNs => (
+                Type::Func(vec![], Box::new(Type::Prim(PrimType::I64))),
+                vec![],
+            ),
+            Builtin::Assert => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Bool)],
                     Box::new(Type::Prim(PrimType::Unit)),
                 ),
                 vec![],

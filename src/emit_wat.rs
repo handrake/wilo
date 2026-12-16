@@ -68,10 +68,12 @@ impl<'a> WatEmitter<'a> {
             self.out.push('\n');
         }
 
-        // 3. WASI Preview 1 import + scratch linear memory for stdout
+        // 3. WASI Preview 1 imports + scratch linear memory for I/O and clock
         self.out.push_str(
             "  (import \"wasi_snapshot_preview1\" \"fd_write\"\n\
              \x20   (func $fd_write (param i32 i32 i32 i32) (result i32)))\n\
+             \x20 (import \"wasi_snapshot_preview1\" \"clock_time_get\"\n\
+             \x20   (func $clock_time_get (param i32 i64 i32) (result i32)))\n\
              \x20 (memory (export \"memory\") 1)\n\n",
         );
 
@@ -84,7 +86,14 @@ impl<'a> WatEmitter<'a> {
             self.out.push_str(")\n\n");
         }
 
-        // 5. Built-in `print-char` runtime shim
+        // 5. Built-in runtime shims (`print-char`, `print-i64`, `clock-ns`)
+        // Scratch linear memory layout (1 page):
+        //   0..3   : iov.buf
+        //   4..7   : iov.len
+        //   8      : scratch byte for `$print_char`
+        //   12..15 : nwritten out-param for `fd_write`
+        //   16..23 : 8-byte aligned timestamp out-param for `$clock_ns`
+        //   32..63 : decimal digit buffer for `$print_i64` (up to 20 bytes, written backwards from 64)
         self.out.push_str(
             "  (func $print_char (param $c i32)\n\
              \x20   (i32.store (i32.const 0) (i32.const 8))\n\
@@ -94,7 +103,49 @@ impl<'a> WatEmitter<'a> {
              \x20     (i32.const 1)\n\
              \x20     (i32.const 0)\n\
              \x20     (i32.const 1)\n\
-             \x20     (i32.const 12))))\n\n",
+             \x20     (i32.const 12))))\n\n\
+             \x20 (func $print_i64 (param $n i64)\n\
+             \x20   (local $neg i32)\n\
+             \x20   (local $u i64)\n\
+             \x20   (local $pos i32)\n\
+             \x20   (if (i64.lt_s (local.get $n) (i64.const 0))\n\
+             \x20     (then\n\
+             \x20       (local.set $neg (i32.const 1))\n\
+             \x20       (local.set $u (i64.sub (i64.const 0) (local.get $n))))\n\
+             \x20     (else\n\
+             \x20       (local.set $u (local.get $n))))\n\
+             \x20   (local.set $pos (i32.const 64))\n\
+             \x20   (if (i64.eqz (local.get $u))\n\
+             \x20     (then\n\
+             \x20       (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))\n\
+             \x20       (i32.store8 (local.get $pos) (i32.const 48)))\n\
+             \x20     (else\n\
+             \x20       (block $done\n\
+             \x20         (loop $digits\n\
+             \x20           (br_if $done (i64.eqz (local.get $u)))\n\
+             \x20           (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))\n\
+             \x20           (i32.store8\n\
+             \x20             (local.get $pos)\n\
+             \x20             (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $u) (i64.const 10)))))\n\
+             \x20           (local.set $u (i64.div_u (local.get $u) (i64.const 10)))\n\
+             \x20           (br $digits)))))\n\
+             \x20   (if (local.get $neg)\n\
+             \x20     (then\n\
+             \x20       (local.set $pos (i32.sub (local.get $pos) (i32.const 1)))\n\
+             \x20       (i32.store8 (local.get $pos) (i32.const 45))))\n\
+             \x20   (i32.store (i32.const 0) (local.get $pos))\n\
+             \x20   (i32.store (i32.const 4) (i32.sub (i32.const 64) (local.get $pos)))\n\
+             \x20   (drop (call $fd_write\n\
+             \x20     (i32.const 1)\n\
+             \x20     (i32.const 0)\n\
+             \x20     (i32.const 1)\n\
+             \x20     (i32.const 12))))\n\n\
+             \x20 (func $clock_ns (result i64)\n\
+             \x20   (drop (call $clock_time_get\n\
+             \x20     (i32.const 1)\n\
+             \x20     (i64.const 1)\n\
+             \x20     (i32.const 16)))\n\
+             \x20   (i64.load (i32.const 16)))\n\n",
         );
 
         // 6. All monomorphized / lifted functions
@@ -346,6 +397,28 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 let op = if in_tail { "return_call" } else { "call" };
                 writeln!(self.out, "{op} $print_char").unwrap();
+            }
+            Builtin::PrintI64 => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $print_i64").unwrap();
+            }
+            Builtin::ClockNs => {
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $clock_ns").unwrap();
+            }
+            Builtin::Assert => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("i32.eqz\n");
+                self.indent(indent);
+                self.out.push_str("if\n");
+                self.indent(indent + 2);
+                self.out.push_str("unreachable\n");
+                self.indent(indent);
+                self.out.push_str("end\n");
             }
             Builtin::Not => {
                 self.emit_expr(&args[0], false, nullable_locals, indent);
