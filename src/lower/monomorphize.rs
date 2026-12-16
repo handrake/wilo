@@ -128,10 +128,20 @@ impl<'a> Lowerer<'a> {
                 )),
             },
             TypedExprKind::FloatLit(v) => match cty {
-                ConcreteType::F32 => Ok(LoweredExpr {
-                    kind: LoweredExprKind::F32Const(*v as f32),
-                    wasm_ty,
-                }),
+                ConcreteType::F32 => {
+                    let val = *v as f32;
+                    if !val.is_finite() {
+                        return Err(CompileError::new(
+                            "lower",
+                            format!("float literal `{v}` out of range for `f32`"),
+                            expr.span,
+                        ));
+                    }
+                    Ok(LoweredExpr {
+                        kind: LoweredExprKind::F32Const(val),
+                        wasm_ty,
+                    })
+                }
                 ConcreteType::F64 => Ok(LoweredExpr {
                     kind: LoweredExprKind::F64Const(*v),
                     wasm_ty,
@@ -555,7 +565,17 @@ impl<'a> Lowerer<'a> {
                 )),
             },
             TypedPatternKind::FloatLit(v) => match cty {
-                ConcreteType::F32 => Ok(LoweredPattern::F32Lit(*v as f32)),
+                ConcreteType::F32 => {
+                    let val = *v as f32;
+                    if !val.is_finite() {
+                        return Err(CompileError::new(
+                            "lower",
+                            format!("float pattern `{v}` out of range for `f32`"),
+                            pat.span,
+                        ));
+                    }
+                    Ok(LoweredPattern::F32Lit(val))
+                }
                 ConcreteType::F64 => Ok(LoweredPattern::F64Lit(*v)),
                 _ => Err(CompileError::new(
                     "lower",

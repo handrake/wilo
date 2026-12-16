@@ -1,4 +1,4 @@
-use wilo::compile_to_wat;
+use wilo::{compile_to_wat, expand_to_source};
 
 #[test]
 fn rejects_int_float_mismatch() {
@@ -282,6 +282,42 @@ fn rejects_rfc5_invalid_types_and_redefinition() {
         assert!(
             err.message.contains("collides with built-in"),
             "unexpected error for {name}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn rejects_overflowing_float_literals_and_patterns() {
+    // Non-finite f64 overflow is rejected at lex time for both compile and expand
+    let repro = r#"
+        (defn main []
+          (let [inf.0 0.0
+                x 1e309]
+            (if (> x 1.0)
+              (println "large")
+              (println "small"))))
+    "#;
+    let err = compile_to_wat(repro).unwrap_err();
+    assert_eq!(err.stage, "lex");
+    assert!(err.message.contains("out of range"));
+
+    let err = expand_to_source(repro).unwrap_err();
+    assert_eq!(err.stage, "lex");
+    assert!(err.message.contains("out of range"));
+
+    // f32 overflow (finite as f64, non-finite as f32) is rejected at lowering
+    for src in [
+        "(defn main [] (let [x 1e40f32] nil))",
+        "(defn main [] (let [x -1e40f32] nil))",
+        "(defn main [] (let [x (as f32 1e40)] nil))",
+        "(defn main [] (match 1.0f32 [1e40f32 nil] [_ nil]))",
+    ] {
+        let err = compile_to_wat(src).unwrap_err();
+        assert_eq!(err.stage, "lower", "src: {src}");
+        assert!(
+            err.message.contains("out of range for `f32`"),
+            "src: {src}, got: {}",
             err.message
         );
     }
