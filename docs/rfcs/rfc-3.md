@@ -1,6 +1,6 @@
 # RFC-3: Local Recursion (`letrec`), UTF-8 Strings (`str`), and Immutable Arrays (`(array T)`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-17
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-2 (`docs/rfcs/rfc-2.md`)
 - **Target:** WebAssembly Text Format (`.wat`) with WasmGC (`rec`, `struct`, `array`, `data`) + `tail-call`, executed via `wasmtime`

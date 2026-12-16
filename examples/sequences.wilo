@@ -1,0 +1,19 @@
+(defn prefix-sums [xs]
+  (let [n (array-len xs)]
+    (letrec [build (fn [i running acc]
+                     (if (= i n)
+                       acc
+                       (let [next (+ running (array-get xs i))]
+                         (build (+ i 1) next (array-push acc next)))))]
+      (build 0 0 (as (array i64) (array))))))
+
+(defn main []
+  (let [nums (array-init 5 (fn [i] (+ i 1)))
+        sums (prefix-sums nums)
+        label (match (str-concat "sum=" "15")
+                ["sum=15" "OK"]
+                [_ "BAD"])]
+    (assert (= (array-get sums 4) 15))
+    (assert (= (array-len sums) 5))
+    (assert (< "alpha" "beta"))
+    (println label)))

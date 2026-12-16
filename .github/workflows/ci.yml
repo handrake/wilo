@@ -56,6 +56,8 @@ jobs:
           test "$out_hello" = "*****"
           out_list="$(cargo run --quiet -- run examples/list.wilo)"
           test "$out_list" = "OK"
+          out_seq="$(cargo run --quiet -- run examples/sequences.wilo)"
+          test "$out_seq" = "OK"
 
       - name: Audit RFC status sync
         run: .agents/skills/sync-rfc-status/scripts/check_rfcs.sh

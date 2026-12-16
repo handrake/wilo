@@ -12,11 +12,12 @@ const BIT_F64: u8 = 1 << 3;
 const BIT_BOOL: u8 = 1 << 4;
 const BIT_CHAR: u8 = 1 << 5;
 const BIT_UNIT: u8 = 1 << 6;
+const BIT_STR: u8 = 1 << 7;
 
 const MASK_INT: u8 = BIT_I32 | BIT_I64;
 const MASK_FLOAT: u8 = BIT_F32 | BIT_F64;
 const MASK_NUM: u8 = MASK_INT | MASK_FLOAT;
-const MASK_ORD: u8 = MASK_NUM | BIT_CHAR;
+const MASK_ORD: u8 = MASK_NUM | BIT_CHAR | BIT_STR;
 const MASK_EQ: u8 = MASK_ORD | BIT_BOOL | BIT_UNIT;
 
 fn prim_bit(p: PrimType) -> u8 {
@@ -28,6 +29,7 @@ fn prim_bit(p: PrimType) -> u8 {
         PrimType::Bool => BIT_BOOL,
         PrimType::Char => BIT_CHAR,
         PrimType::Unit => BIT_UNIT,
+        PrimType::Str => BIT_STR,
     }
 }
 
@@ -95,6 +97,9 @@ impl Constraint {
         if m == BIT_UNIT {
             return Some(PrimType::Unit);
         }
+        if m == BIT_STR {
+            return Some(PrimType::Str);
+        }
         if m == MASK_INT || m == MASK_NUM {
             return Some(PrimType::I64);
         }
@@ -124,6 +129,7 @@ impl fmt::Display for Constraint {
                     PrimType::Bool,
                     PrimType::Char,
                     PrimType::Unit,
+                    PrimType::Str,
                 ] {
                     if (m & prim_bit(p)) != 0 {
                         names.push(p.as_str());
@@ -140,6 +146,7 @@ pub enum Type {
     Prim(PrimType),
     Func(Vec<Type>, Box<Type>),
     Tuple(Vec<Type>),
+    Array(Box<Type>),
     Named(String, Vec<Type>),
     Var(TypeVarId),
 }
@@ -165,6 +172,7 @@ impl fmt::Display for Type {
                 }
                 write!(f, ")")
             }
+            Type::Array(elem) => write!(f, "(array {elem})"),
             Type::Named(name, args) => {
                 if args.is_empty() {
                     write!(f, "{name}")
@@ -196,8 +204,10 @@ pub enum ConcreteType {
     Bool,
     Char,
     Unit,
+    Str,
     Func(Vec<ConcreteType>, Box<ConcreteType>),
     Tuple(Vec<ConcreteType>),
+    Array(Box<ConcreteType>),
     Named(String, Vec<ConcreteType>),
 }
 
@@ -211,6 +221,7 @@ impl ConcreteType {
             PrimType::Bool => ConcreteType::Bool,
             PrimType::Char => ConcreteType::Char,
             PrimType::Unit => ConcreteType::Unit,
+            PrimType::Str => ConcreteType::Str,
         }
     }
 
@@ -227,6 +238,7 @@ impl ConcreteType {
             ConcreteType::Bool => "bool".into(),
             ConcreteType::Char => "char".into(),
             ConcreteType::Unit => "unit".into(),
+            ConcreteType::Str => "str".into(),
             ConcreteType::Func(params, ret) => {
                 let mut s = String::from("fn_");
                 for (i, p) in params.iter().enumerate() {
@@ -247,6 +259,7 @@ impl ConcreteType {
                 }
                 s
             }
+            ConcreteType::Array(elem) => format!("arr_{}", elem.mangle()),
             ConcreteType::Named(name, args) => {
                 let mut s = sanitize_wat_ident(name);
                 for a in args {
@@ -295,6 +308,7 @@ impl fmt::Display for ConcreteType {
             ConcreteType::Bool => write!(f, "bool"),
             ConcreteType::Char => write!(f, "char"),
             ConcreteType::Unit => write!(f, "unit"),
+            ConcreteType::Str => write!(f, "str"),
             ConcreteType::Func(params, ret) => {
                 write!(f, "(fn [")?;
                 for (i, p) in params.iter().enumerate() {
@@ -312,6 +326,7 @@ impl fmt::Display for ConcreteType {
                 }
                 write!(f, ")")
             }
+            ConcreteType::Array(elem) => write!(f, "(array {elem})"),
             ConcreteType::Named(name, args) => {
                 if args.is_empty() {
                     write!(f, "{name}")

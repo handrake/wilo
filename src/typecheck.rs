@@ -25,6 +25,20 @@ pub enum Builtin {
     PrintI64,
     ClockNs,
     Assert,
+    StrLen,
+    StrByteAt,
+    StrConcat,
+    StrSlice,
+    PrintStr,
+    Println,
+    ArrayMake,
+    ArrayInit,
+    ArrayLen,
+    ArrayGet,
+    ArraySet,
+    ArraySlice,
+    ArrayConcat,
+    ArrayPush,
 }
 
 impl Builtin {
@@ -46,6 +60,20 @@ impl Builtin {
             "print-i64" => Some(Builtin::PrintI64),
             "clock-ns" => Some(Builtin::ClockNs),
             "assert" => Some(Builtin::Assert),
+            "str-len" => Some(Builtin::StrLen),
+            "str-byte-at" => Some(Builtin::StrByteAt),
+            "str-concat" => Some(Builtin::StrConcat),
+            "str-slice" => Some(Builtin::StrSlice),
+            "print-str" => Some(Builtin::PrintStr),
+            "println" => Some(Builtin::Println),
+            "array-make" => Some(Builtin::ArrayMake),
+            "array-init" => Some(Builtin::ArrayInit),
+            "array-len" => Some(Builtin::ArrayLen),
+            "array-get" => Some(Builtin::ArrayGet),
+            "array-set" => Some(Builtin::ArraySet),
+            "array-slice" => Some(Builtin::ArraySlice),
+            "array-concat" => Some(Builtin::ArrayConcat),
+            "array-push" => Some(Builtin::ArrayPush),
             _ => None,
         }
     }
@@ -69,6 +97,20 @@ impl Builtin {
             Builtin::PrintI64 => "print-i64",
             Builtin::ClockNs => "clock-ns",
             Builtin::Assert => "assert",
+            Builtin::StrLen => "str-len",
+            Builtin::StrByteAt => "str-byte-at",
+            Builtin::StrConcat => "str-concat",
+            Builtin::StrSlice => "str-slice",
+            Builtin::PrintStr => "print-str",
+            Builtin::Println => "println",
+            Builtin::ArrayMake => "array-make",
+            Builtin::ArrayInit => "array-init",
+            Builtin::ArrayLen => "array-len",
+            Builtin::ArrayGet => "array-get",
+            Builtin::ArraySet => "array-set",
+            Builtin::ArraySlice => "array-slice",
+            Builtin::ArrayConcat => "array-concat",
+            Builtin::ArrayPush => "array-push",
         }
     }
 }
@@ -130,6 +172,7 @@ pub enum TypedPatternKind {
     FloatLit(f64),
     BoolLit(bool),
     CharLit(char),
+    StrLit(String),
     NilLit,
     Tuple(Vec<TypedPattern>),
     Record {
@@ -153,6 +196,16 @@ pub struct TypedMatchArm {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypedLetRecBinding {
+    pub name: String,
+    pub fn_ty: Type,
+    pub params: Vec<(String, Type)>,
+    pub ret_ty: Type,
+    pub body: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedExpr {
     pub kind: TypedExprKind,
     pub ty: Type,
@@ -165,6 +218,7 @@ pub enum TypedExprKind {
     FloatLit(f64),
     BoolLit(bool),
     CharLit(char),
+    StrLit(String),
     NilLit,
     LocalVar(String),
     DefnRef {
@@ -186,6 +240,7 @@ pub enum TypedExprKind {
         type_args: Vec<Type>,
     },
     Tuple(Vec<TypedExpr>),
+    Array(Vec<TypedExpr>),
     TupleGet {
         target: Box<TypedExpr>,
         index: usize,
@@ -202,6 +257,10 @@ pub enum TypedExprKind {
     },
     Let {
         bindings: Vec<(String, Type, TypedExpr)>,
+        body: Vec<TypedExpr>,
+    },
+    LetRec {
+        bindings: Vec<TypedLetRecBinding>,
         body: Vec<TypedExpr>,
     },
     Fn {
@@ -307,6 +366,7 @@ impl TypeChecker {
                 Type::Func(ps, Box::new(r))
             }
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.resolve_deep(e)).collect()),
+            Type::Array(elem) => Type::Array(Box::new(self.resolve_deep(&elem))),
             Type::Named(name, args) => {
                 Type::Named(name, args.iter().map(|a| self.resolve_deep(a)).collect())
             }
@@ -328,6 +388,7 @@ impl TypeChecker {
                 params.iter().any(|p| self.occurs(needle, p)) || self.occurs(needle, &ret)
             }
             Type::Tuple(elems) => elems.iter().any(|e| self.occurs(needle, e)),
+            Type::Array(elem) => self.occurs(needle, &elem),
             Type::Named(_, args) => args.iter().any(|a| self.occurs(needle, a)),
         }
     }
@@ -372,7 +433,7 @@ impl TypeChecker {
                             ));
                         }
                     }
-                    Type::Func(_, _) | Type::Tuple(_) | Type::Named(_, _) => {
+                    Type::Func(_, _) | Type::Tuple(_) | Type::Array(_) | Type::Named(_, _) => {
                         if !c.allows_non_prim() {
                             let resolved = self.resolve_deep(&other);
                             return Err(CompileError::new(
@@ -421,6 +482,7 @@ impl TypeChecker {
                 }
                 Ok(())
             }
+            (Type::Array(e1), Type::Array(e2)) => self.unify(&e1, &e2, span),
             (Type::Named(n1, a1), Type::Named(n2, a2)) if n1 == n2 && a1.len() == a2.len() => {
                 for (x, y) in a1.iter().zip(a2.iter()) {
                     self.unify(x, y, span)?;
@@ -461,6 +523,9 @@ impl TypeChecker {
                 }
                 Ok(Type::Tuple(es))
             }
+            TypeExpr::Array(elem) => Ok(Type::Array(Box::new(
+                self.lower_type_expr(elem, type_params)?,
+            ))),
             TypeExpr::Named(name, args, span) => {
                 if let Some(&tv) = type_params.get(name) {
                     if !args.is_empty() {
@@ -575,12 +640,110 @@ impl TypeChecker {
                 ),
                 vec![],
             ),
+            Builtin::StrLen => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Str)],
+                    Box::new(Type::Prim(PrimType::I64)),
+                ),
+                vec![],
+            ),
+            Builtin::StrByteAt => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Str), Type::Prim(PrimType::I64)],
+                    Box::new(Type::Prim(PrimType::I32)),
+                ),
+                vec![],
+            ),
+            Builtin::StrConcat => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Str), Type::Prim(PrimType::Str)],
+                    Box::new(Type::Prim(PrimType::Str)),
+                ),
+                vec![],
+            ),
+            Builtin::StrSlice => (
+                Type::Func(
+                    vec![
+                        Type::Prim(PrimType::Str),
+                        Type::Prim(PrimType::I64),
+                        Type::Prim(PrimType::I64),
+                    ],
+                    Box::new(Type::Prim(PrimType::Str)),
+                ),
+                vec![],
+            ),
+            Builtin::PrintStr | Builtin::Println => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Str)],
+                    Box::new(Type::Prim(PrimType::Unit)),
+                ),
+                vec![],
+            ),
+            Builtin::ArrayMake => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![Type::Prim(PrimType::I64), a.clone()], Box::new(arr_a));
+                (ty, vec![a])
+            }
+            Builtin::ArrayInit => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let init_fn = Type::Func(vec![Type::Prim(PrimType::I64)], Box::new(a.clone()));
+                let ty = Type::Func(vec![Type::Prim(PrimType::I64), init_fn], Box::new(arr_a));
+                (ty, vec![a])
+            }
+            Builtin::ArrayLen => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![arr_a], Box::new(Type::Prim(PrimType::I64)));
+                (ty, vec![a])
+            }
+            Builtin::ArrayGet => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![arr_a, Type::Prim(PrimType::I64)], Box::new(a.clone()));
+                (ty, vec![a])
+            }
+            Builtin::ArraySet => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(
+                    vec![arr_a.clone(), Type::Prim(PrimType::I64), a.clone()],
+                    Box::new(arr_a),
+                );
+                (ty, vec![a])
+            }
+            Builtin::ArraySlice => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(
+                    vec![
+                        arr_a.clone(),
+                        Type::Prim(PrimType::I64),
+                        Type::Prim(PrimType::I64),
+                    ],
+                    Box::new(arr_a),
+                );
+                (ty, vec![a])
+            }
+            Builtin::ArrayConcat => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![arr_a.clone(), arr_a.clone()], Box::new(arr_a));
+                (ty, vec![a])
+            }
+            Builtin::ArrayPush => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![arr_a.clone(), a.clone()], Box::new(arr_a));
+                (ty, vec![a])
+            }
         }
     }
 
     fn register_types(&mut self, program: &Program) -> Result<(), CompileError> {
         let reserved_types = [
-            "i32", "i64", "f32", "f64", "bool", "char", "unit", "fn", "tuple",
+            "i32", "i64", "f32", "f64", "bool", "char", "unit", "str", "fn", "tuple", "array",
         ];
 
         // Pass 1: register all nominal type names and their arities so mutually
@@ -968,6 +1131,7 @@ impl TypeChecker {
             | TypedPatternKind::FloatLit(_)
             | TypedPatternKind::BoolLit(_)
             | TypedPatternKind::CharLit(_)
+            | TypedPatternKind::StrLit(_)
             | TypedPatternKind::NilLit => {}
             TypedPatternKind::Tuple(sub) => {
                 for p in sub.iter_mut() {
@@ -1002,6 +1166,7 @@ impl TypeChecker {
             | TypedExprKind::FloatLit(_)
             | TypedExprKind::BoolLit(_)
             | TypedExprKind::CharLit(_)
+            | TypedExprKind::StrLit(_)
             | TypedExprKind::NilLit
             | TypedExprKind::LocalVar(_) => {}
             TypedExprKind::DefnRef { name, type_args } => {
@@ -1025,7 +1190,7 @@ impl TypeChecker {
                     *ta = self.resolve_deep(ta);
                 }
             }
-            TypedExprKind::Tuple(elems) => {
+            TypedExprKind::Tuple(elems) | TypedExprKind::Array(elems) => {
                 for e in elems.iter_mut() {
                     self.finalize_expr(e, scc_set, scc_schemes);
                 }
@@ -1054,6 +1219,21 @@ impl TypeChecker {
                 for (_, ty, init) in bindings.iter_mut() {
                     *ty = self.resolve_deep(ty);
                     self.finalize_expr(init, scc_set, scc_schemes);
+                }
+                for e in body.iter_mut() {
+                    self.finalize_expr(e, scc_set, scc_schemes);
+                }
+            }
+            TypedExprKind::LetRec { bindings, body } => {
+                for b in bindings.iter_mut() {
+                    b.fn_ty = self.resolve_deep(&b.fn_ty);
+                    for (_, pty) in b.params.iter_mut() {
+                        *pty = self.resolve_deep(pty);
+                    }
+                    b.ret_ty = self.resolve_deep(&b.ret_ty);
+                    for e in b.body.iter_mut() {
+                        self.finalize_expr(e, scc_set, scc_schemes);
+                    }
                 }
                 for e in body.iter_mut() {
                     self.finalize_expr(e, scc_set, scc_schemes);
@@ -1152,6 +1332,11 @@ impl TypeChecker {
                 ty: Type::Prim(PrimType::Char),
                 span,
             }),
+            Expr::StrLit(s) => Ok(TypedExpr {
+                kind: TypedExprKind::StrLit(s.clone()),
+                ty: Type::Prim(PrimType::Str),
+                span,
+            }),
             Expr::NilLit => Ok(TypedExpr {
                 kind: TypedExprKind::NilLit,
                 ty: Type::Prim(PrimType::Unit),
@@ -1169,6 +1354,20 @@ impl TypeChecker {
                 Ok(TypedExpr {
                     kind: TypedExprKind::Tuple(typed_elems),
                     ty: Type::Tuple(elem_tys),
+                    span,
+                })
+            }
+            Expr::Array(elems) => {
+                let elem_ty = self.fresh_ty(Constraint::Any);
+                let mut typed_elems = Vec::with_capacity(elems.len());
+                for e in elems {
+                    let te = self.check_expr(e, env)?;
+                    self.unify(&elem_ty, &te.ty, e.span)?;
+                    typed_elems.push(te);
+                }
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Array(typed_elems),
+                    ty: Type::Array(Box::new(elem_ty)),
                     span,
                 })
             }
@@ -1380,6 +1579,81 @@ impl TypeChecker {
                     span,
                 })
             }
+            Expr::LetRec { bindings, body } => {
+                let mut inner_env = env.clone();
+                let mut seen_names = HashSet::new();
+                let mut binding_tys = Vec::with_capacity(bindings.len());
+                for b in bindings {
+                    if !seen_names.insert(b.name.clone()) {
+                        return Err(CompileError::new(
+                            "type",
+                            format!("duplicate binding `{}` in `letrec`", b.name),
+                            b.span,
+                        ));
+                    }
+                    let ty = match &b.ty {
+                        Some(ann) => self.lower_type_expr(ann, &no_tp)?,
+                        None => self.fresh_ty(Constraint::Any),
+                    };
+                    inner_env.insert(b.name.clone(), EnvEntry::Local(ty.clone()));
+                    binding_tys.push(ty);
+                }
+
+                let mut typed_bindings = Vec::with_capacity(bindings.len());
+                for (b, expected_fn_ty) in bindings.iter().zip(binding_tys.into_iter()) {
+                    let mut fn_env = inner_env.clone();
+                    let mut seen_params = HashSet::new();
+                    let mut typed_params = Vec::with_capacity(b.params.len());
+                    let mut param_tys = Vec::with_capacity(b.params.len());
+                    for p in &b.params {
+                        if !seen_params.insert(p.name.clone()) {
+                            return Err(CompileError::new(
+                                "type",
+                                format!(
+                                    "duplicate parameter `{}` in `letrec` binding `{}`",
+                                    p.name, b.name
+                                ),
+                                p.span,
+                            ));
+                        }
+                        let pty = match &p.ty {
+                            Some(te) => self.lower_type_expr(te, &no_tp)?,
+                            None => self.fresh_ty(Constraint::Any),
+                        };
+                        fn_env.insert(p.name.clone(), EnvEntry::Local(pty.clone()));
+                        param_tys.push(pty.clone());
+                        typed_params.push((p.name.clone(), pty));
+                    }
+                    let (typed_fn_body, body_ty) = self.check_body(&b.body, &fn_env)?;
+                    let final_ret = if let Some(ann) = &b.ret_ty {
+                        let expected = self.lower_type_expr(ann, &no_tp)?;
+                        self.unify(&expected, &body_ty, b.fn_span)?;
+                        expected
+                    } else {
+                        body_ty
+                    };
+                    let inferred_fn_ty = Type::Func(param_tys, Box::new(final_ret.clone()));
+                    self.unify(&expected_fn_ty, &inferred_fn_ty, b.span)?;
+                    typed_bindings.push(TypedLetRecBinding {
+                        name: b.name.clone(),
+                        fn_ty: expected_fn_ty,
+                        params: typed_params,
+                        ret_ty: final_ret,
+                        body: typed_fn_body,
+                        span: b.span,
+                    });
+                }
+
+                let (typed_body, last_ty) = self.check_body(body, &inner_env)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::LetRec {
+                        bindings: typed_bindings,
+                        body: typed_body,
+                    },
+                    ty: last_ty,
+                    span,
+                })
+            }
             Expr::Fn {
                 params,
                 ret_ty,
@@ -1569,6 +1843,14 @@ impl TypeChecker {
                 Ok(TypedPattern {
                     kind: TypedPatternKind::CharLit(*c),
                     ty: Type::Prim(PrimType::Char),
+                    span,
+                })
+            }
+            Pattern::StrLit(s) => {
+                self.unify(expected_ty, &Type::Prim(PrimType::Str), span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::StrLit(s.clone()),
+                    ty: Type::Prim(PrimType::Str),
                     span,
                 })
             }
@@ -1995,6 +2277,7 @@ fn subst_type(ty: &Type, subst: &HashMap<TypeVarId, Type>) -> Type {
             Box::new(subst_type(ret, subst)),
         ),
         Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| subst_type(e, subst)).collect()),
+        Type::Array(elem) => Type::Array(Box::new(subst_type(elem, subst))),
         Type::Named(name, args) => Type::Named(
             name.clone(),
             args.iter().map(|a| subst_type(a, subst)).collect(),
@@ -2021,6 +2304,7 @@ fn collect_free_vars(ty: &Type, out: &mut Vec<TypeVarId>) {
                 collect_free_vars(e, out);
             }
         }
+        Type::Array(elem) => collect_free_vars(elem, out),
         Type::Named(_, args) => {
             for a in args {
                 collect_free_vars(a, out);
@@ -2123,6 +2407,7 @@ fn collect_pattern_binders(pat: &Pattern, bound: &mut HashSet<String>) {
         | Pattern::FloatLit(_, _)
         | Pattern::BoolLit(_)
         | Pattern::CharLit(_)
+        | Pattern::StrLit(_)
         | Pattern::NilLit => {}
     }
 }
@@ -2138,13 +2423,14 @@ fn collect_expr_refs(
         | Expr::FloatLit(_, _)
         | Expr::BoolLit(_)
         | Expr::CharLit(_)
+        | Expr::StrLit(_)
         | Expr::NilLit => {}
         Expr::Var(name) => {
             if !bound.contains(name) && defn_map.contains_key(name) && !out.contains(name) {
                 out.push(name.clone());
             }
         }
-        Expr::Tuple(elems) => {
+        Expr::Tuple(elems) | Expr::Array(elems) => {
             for e in elems {
                 collect_expr_refs(&e.node, bound, defn_map, out);
             }
@@ -2167,6 +2453,24 @@ fn collect_expr_refs(
             for b in bindings {
                 collect_expr_refs(&b.value.node, &mut local_bound, defn_map, out);
                 local_bound.insert(b.name.clone());
+            }
+            for e in body {
+                collect_expr_refs(&e.node, &mut local_bound, defn_map, out);
+            }
+        }
+        Expr::LetRec { bindings, body } => {
+            let mut local_bound = bound.clone();
+            for b in bindings {
+                local_bound.insert(b.name.clone());
+            }
+            for b in bindings {
+                let mut fn_bound = local_bound.clone();
+                for p in &b.params {
+                    fn_bound.insert(p.name.clone());
+                }
+                for e in &b.body {
+                    collect_expr_refs(&e.node, &mut fn_bound, defn_map, out);
+                }
             }
             for e in body {
                 collect_expr_refs(&e.node, &mut local_bound, defn_map, out);

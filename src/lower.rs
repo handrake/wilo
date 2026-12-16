@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::span::{CompileError, Span};
 use crate::typecheck::{
-    Builtin, TypedDefn, TypedExpr, TypedExprKind, TypedPattern, TypedPatternKind, TypedProgram,
+    Builtin, TypedDefn, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedPattern,
+    TypedPatternKind, TypedProgram,
 };
 use crate::types::{ConcreteType, Constraint, Type, TypeVarId, sanitize_wat_ident};
 
@@ -22,6 +23,12 @@ pub struct RecordId(pub usize);
 pub struct AdtId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArrayId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StrLitId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,6 +45,9 @@ pub enum WasmValType {
     RecordRef(RecordId),
     AdtRef(AdtId),
     AdtVariantRef(AdtId, usize),
+    StrRef,
+    ArrayRef(ArrayId),
+    UnitArrayRef,
 }
 
 impl WasmValType {
@@ -49,8 +59,40 @@ impl WasmValType {
                 | WasmValType::RecordRef(_)
                 | WasmValType::AdtRef(_)
                 | WasmValType::AdtVariantRef(_, _)
+                | WasmValType::StrRef
+                | WasmValType::ArrayRef(_)
+                | WasmValType::UnitArrayRef
         )
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClosureCaptureField {
+    pub ty: WasmValType,
+    pub mutable_nullable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArrayTarget {
+    Typed(ArrayId),
+    Unit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArrayHelper {
+    Make(ArrayTarget),
+    Init(ArrayTarget, SigId),
+    Get(ArrayTarget),
+    Set(ArrayTarget),
+    Slice(ArrayTarget),
+    Concat(ArrayTarget),
+    Push(ArrayTarget),
+}
+
+#[derive(Debug, Clone)]
+pub struct LoweredArray {
+    pub id: ArrayId,
+    pub elem_wasm: WasmValType,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,7 +106,7 @@ pub struct ClosureSig {
 pub struct ClosureSubtype {
     pub id: SubtypeId,
     pub sig_id: SigId,
-    pub fields: Vec<WasmValType>,
+    pub fields: Vec<ClosureCaptureField>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +171,7 @@ pub enum LoweredPattern {
     I64Lit(i64),
     F32Lit(f32),
     F64Lit(f64),
+    StrLit(StrLitId),
     Tuple {
         tuple_id: TupleId,
         /// `(wasm_field_idx, temp_local_for_subpat, subpat)`
@@ -165,11 +208,26 @@ pub enum LoweredExprKind {
     I64Const(i64),
     F32Const(f32),
     F64Const(f64),
+    StrLit(StrLitId),
+    NullRef(WasmValType),
     LocalGet(LocalId),
     LoadCapture {
         env_local: LocalId,
         subtype_id: SubtypeId,
         field_index: usize,
+        nullable: bool,
+    },
+    MakeArray {
+        target: ArrayTarget,
+        args: Vec<LoweredExpr>,
+    },
+    ArrayLen {
+        target: ArrayTarget,
+        arg: Box<LoweredExpr>,
+    },
+    ArrayHelperCall {
+        helper: ArrayHelper,
+        args: Vec<LoweredExpr>,
     },
     MakeTuple {
         tuple_id: TupleId,
@@ -201,6 +259,11 @@ pub enum LoweredExprKind {
     },
     Let {
         bindings: Vec<(Option<LocalId>, LoweredExpr)>,
+        body: Vec<LoweredExpr>,
+    },
+    LetRec {
+        allocs: Vec<(LocalId, SubtypeId, FuncId, Vec<LoweredExpr>)>,
+        backpatches: Vec<(LocalId, SubtypeId, usize, LocalId)>,
         body: Vec<LoweredExpr>,
     },
     If {
@@ -235,6 +298,11 @@ pub enum LoweredExprKind {
 pub struct LoweredModule {
     pub closure_sigs: Vec<ClosureSig>,
     pub closure_subtypes: Vec<ClosureSubtype>,
+    pub uses_strings: bool,
+    pub uses_unit_array: bool,
+    pub string_literals: Vec<Vec<u8>>,
+    pub arrays: Vec<LoweredArray>,
+    pub array_helpers: Vec<ArrayHelper>,
     pub tuples: Vec<LoweredTuple>,
     pub records: Vec<LoweredRecord>,
     pub adts: Vec<LoweredAdt>,
@@ -249,6 +317,11 @@ pub fn lower(program: &TypedProgram) -> Result<LoweredModule, CompileError> {
     Ok(LoweredModule {
         closure_sigs: lowerer.closure_sigs,
         closure_subtypes: lowerer.closure_subtypes,
+        uses_strings: lowerer.uses_strings,
+        uses_unit_array: lowerer.uses_unit_array,
+        string_literals: lowerer.string_literals,
+        arrays: lowerer.arrays,
+        array_helpers: lowerer.array_helpers,
         tuples: lowerer.tuples,
         records: lowerer.records,
         adts: lowerer.adts,
@@ -262,11 +335,13 @@ pub fn lower(program: &TypedProgram) -> Result<LoweredModule, CompileError> {
 enum ScopeBinding {
     Unit,
     Local(LocalId, ConcreteType),
+    SelfEnv(LocalId, ConcreteType),
     Capture {
         index: usize,
         ty: ConcreteType,
         env_local: LocalId,
         subtype_id: SubtypeId,
+        nullable: bool,
     },
 }
 
@@ -302,6 +377,14 @@ struct Lowerer<'a> {
     closure_sigs: Vec<ClosureSig>,
     sig_intern: HashMap<(Vec<WasmValType>, Option<WasmValType>), SigId>,
     closure_subtypes: Vec<ClosureSubtype>,
+    uses_strings: bool,
+    uses_unit_array: bool,
+    string_literals: Vec<Vec<u8>>,
+    str_lit_intern: HashMap<Vec<u8>, StrLitId>,
+    arrays: Vec<LoweredArray>,
+    array_intern: HashMap<ConcreteType, ArrayId>,
+    array_helpers: Vec<ArrayHelper>,
+    array_helper_set: HashSet<ArrayHelper>,
     tuples: Vec<LoweredTuple>,
     tuple_intern: HashMap<Vec<ConcreteType>, TupleId>,
     records: Vec<LoweredRecord>,
@@ -326,6 +409,14 @@ impl<'a> Lowerer<'a> {
             closure_sigs: Vec::new(),
             sig_intern: HashMap::new(),
             closure_subtypes: Vec::new(),
+            uses_strings: false,
+            uses_unit_array: false,
+            string_literals: Vec::new(),
+            str_lit_intern: HashMap::new(),
+            arrays: Vec::new(),
+            array_intern: HashMap::new(),
+            array_helpers: Vec::new(),
+            array_helper_set: HashSet::new(),
             tuples: Vec::new(),
             tuple_intern: HashMap::new(),
             records: Vec::new(),
@@ -390,11 +481,46 @@ impl<'a> Lowerer<'a> {
         Ok(id)
     }
 
-    fn alloc_subtype(&mut self, sig_id: SigId, fields: Vec<WasmValType>) -> SubtypeId {
+    fn alloc_subtype(&mut self, sig_id: SigId, fields: Vec<ClosureCaptureField>) -> SubtypeId {
         let id = SubtypeId(self.closure_subtypes.len());
         self.closure_subtypes
             .push(ClosureSubtype { id, sig_id, fields });
         id
+    }
+
+    fn intern_str_lit(&mut self, s: &str) -> StrLitId {
+        self.uses_strings = true;
+        let bytes = s.as_bytes().to_vec();
+        if let Some(&id) = self.str_lit_intern.get(&bytes) {
+            return id;
+        }
+        let id = StrLitId(self.string_literals.len());
+        self.string_literals.push(bytes.clone());
+        self.str_lit_intern.insert(bytes, id);
+        id
+    }
+
+    fn intern_array_target(&mut self, elem: &ConcreteType) -> Result<ArrayTarget, CompileError> {
+        if elem.is_unit() {
+            self.uses_unit_array = true;
+            return Ok(ArrayTarget::Unit);
+        }
+        if let Some(&id) = self.array_intern.get(elem) {
+            return Ok(ArrayTarget::Typed(id));
+        }
+        let elem_wasm = self
+            .to_wasm_type(elem)?
+            .expect("non-unit array element must have Wasm type");
+        let id = ArrayId(self.arrays.len());
+        self.arrays.push(LoweredArray { id, elem_wasm });
+        self.array_intern.insert(elem.clone(), id);
+        Ok(ArrayTarget::Typed(id))
+    }
+
+    fn register_array_helper(&mut self, helper: ArrayHelper) {
+        if self.array_helper_set.insert(helper) {
+            self.array_helpers.push(helper);
+        }
     }
 
     fn intern_tuple(&mut self, elems: &[ConcreteType]) -> Result<TupleId, CompileError> {
@@ -526,6 +652,14 @@ impl<'a> Lowerer<'a> {
             ConcreteType::F32 => Ok(Some(WasmValType::F32)),
             ConcreteType::F64 => Ok(Some(WasmValType::F64)),
             ConcreteType::Unit => Ok(None),
+            ConcreteType::Str => {
+                self.uses_strings = true;
+                Ok(Some(WasmValType::StrRef))
+            }
+            ConcreteType::Array(elem) => match self.intern_array_target(elem)? {
+                ArrayTarget::Typed(aid) => Ok(Some(WasmValType::ArrayRef(aid))),
+                ArrayTarget::Unit => Ok(Some(WasmValType::UnitArrayRef)),
+            },
             ConcreteType::Func(params, ret) => {
                 let sig = self.intern_closure_sig(params, ret)?;
                 Ok(Some(WasmValType::ClosureRef(sig)))
@@ -569,6 +703,9 @@ impl<'a> Lowerer<'a> {
                 }
                 Ok(ConcreteType::Tuple(ces))
             }
+            Type::Array(elem) => Ok(ConcreteType::Array(Box::new(
+                self.concretize(elem, subst, span)?,
+            ))),
             Type::Named(name, args) => {
                 let mut cargs = Vec::with_capacity(args.len());
                 for a in args {
@@ -740,6 +877,13 @@ impl<'a> Lowerer<'a> {
                 kind: LoweredExprKind::I32Const(*c as u32 as i32),
                 wasm_ty,
             }),
+            TypedExprKind::StrLit(s) => {
+                let id = self.intern_str_lit(s);
+                Ok(LoweredExpr {
+                    kind: LoweredExprKind::StrLit(id),
+                    wasm_ty,
+                })
+            }
             TypedExprKind::NilLit => Ok(LoweredExpr {
                 kind: LoweredExprKind::Unit,
                 wasm_ty: None,
@@ -749,7 +893,7 @@ impl<'a> Lowerer<'a> {
                     kind: LoweredExprKind::Unit,
                     wasm_ty: None,
                 }),
-                ScopeBinding::Local(lid, _) => Ok(LoweredExpr {
+                ScopeBinding::Local(lid, _) | ScopeBinding::SelfEnv(lid, _) => Ok(LoweredExpr {
                     kind: LoweredExprKind::LocalGet(*lid),
                     wasm_ty,
                 }),
@@ -757,12 +901,14 @@ impl<'a> Lowerer<'a> {
                     index,
                     env_local,
                     subtype_id,
+                    nullable,
                     ..
                 } => Ok(LoweredExpr {
                     kind: LoweredExprKind::LoadCapture {
                         env_local: *env_local,
                         subtype_id: *subtype_id,
                         field_index: *index + 1,
+                        nullable: *nullable,
                     },
                     wasm_ty,
                 }),
@@ -858,6 +1004,24 @@ impl<'a> Lowerer<'a> {
                     wasm_ty,
                 })
             }
+            TypedExprKind::Array(elems) => {
+                let target = match wasm_ty {
+                    Some(WasmValType::ArrayRef(aid)) => ArrayTarget::Typed(aid),
+                    Some(WasmValType::UnitArrayRef) => ArrayTarget::Unit,
+                    _ => unreachable!("array expression must have ArrayRef or UnitArrayRef type"),
+                };
+                let mut largs = Vec::with_capacity(elems.len());
+                for e in elems {
+                    largs.push(self.lower_expr(e, subst, scope, ctx)?);
+                }
+                Ok(LoweredExpr {
+                    kind: LoweredExprKind::MakeArray {
+                        target,
+                        args: largs,
+                    },
+                    wasm_ty,
+                })
+            }
             TypedExprKind::TupleGet { target, index } => {
                 let ltarget = self.lower_expr(target, subst, scope, ctx)?;
                 let Some(WasmValType::TupleRef(tuple_id)) = ltarget.wasm_ty else {
@@ -944,6 +1108,9 @@ impl<'a> Lowerer<'a> {
                     wasm_ty,
                 })
             }
+            TypedExprKind::LetRec { bindings, body } => {
+                self.lower_letrec(bindings, body, subst, scope, ctx, wasm_ty)
+            }
             TypedExprKind::Fn {
                 params,
                 ret_ty,
@@ -994,19 +1161,11 @@ impl<'a> Lowerer<'a> {
                 }
                 TypedExprKind::BuiltinRef { builtin, type_args } => {
                     let concrete_args = self.concretize_vec(type_args, subst, callee.span)?;
-                    let operand_ty = concrete_args.first().cloned().unwrap_or(ConcreteType::Unit);
                     let mut largs = Vec::with_capacity(args.len());
                     for a in args {
                         largs.push(self.lower_expr(a, subst, scope, ctx)?);
                     }
-                    Ok(LoweredExpr {
-                        kind: LoweredExprKind::BuiltinOp {
-                            builtin: *builtin,
-                            operand_ty,
-                            args: largs,
-                        },
-                        wasm_ty,
-                    })
+                    self.lower_builtin_call(*builtin, &concrete_args, largs, wasm_ty)
                 }
                 TypedExprKind::RecordCtorRef {
                     record_name,
@@ -1133,6 +1292,10 @@ impl<'a> Lowerer<'a> {
             },
             TypedPatternKind::BoolLit(b) => Ok(LoweredPattern::I32Lit(if *b { 1 } else { 0 })),
             TypedPatternKind::CharLit(c) => Ok(LoweredPattern::I32Lit(*c as u32 as i32)),
+            TypedPatternKind::StrLit(s) => {
+                let id = self.intern_str_lit(s);
+                Ok(LoweredPattern::StrLit(id))
+            }
             TypedPatternKind::Tuple(subpats) => {
                 let Some(WasmValType::TupleRef(tuple_id)) = self.to_wasm_type(&cty)? else {
                     unreachable!("tuple pattern must have TupleRef type");
@@ -1243,10 +1406,13 @@ impl<'a> Lowerer<'a> {
                 ScopeBinding::Unit => {
                     inner_captures.push((fv, None));
                 }
-                ScopeBinding::Local(lid, cty) => {
+                ScopeBinding::Local(lid, cty) | ScopeBinding::SelfEnv(lid, cty) => {
                     let wty = self.to_wasm_type(cty)?.unwrap();
                     let idx = cap_wasm_fields.len();
-                    cap_wasm_fields.push(wty);
+                    cap_wasm_fields.push(ClosureCaptureField {
+                        ty: wty,
+                        mutable_nullable: false,
+                    });
                     cap_exprs.push(LoweredExpr {
                         kind: LoweredExprKind::LocalGet(*lid),
                         wasm_ty: Some(wty),
@@ -1258,15 +1424,20 @@ impl<'a> Lowerer<'a> {
                     ty,
                     env_local,
                     subtype_id,
+                    nullable,
                 } => {
                     let wty = self.to_wasm_type(ty)?.unwrap();
                     let idx = cap_wasm_fields.len();
-                    cap_wasm_fields.push(wty);
+                    cap_wasm_fields.push(ClosureCaptureField {
+                        ty: wty,
+                        mutable_nullable: false,
+                    });
                     cap_exprs.push(LoweredExpr {
                         kind: LoweredExprKind::LoadCapture {
                             env_local: *env_local,
                             subtype_id: *subtype_id,
                             field_index: *index + 1,
+                            nullable: *nullable,
                         },
                         wasm_ty: Some(wty),
                     });
@@ -1298,6 +1469,7 @@ impl<'a> Lowerer<'a> {
                             ty: cty,
                             env_local,
                             subtype_id,
+                            nullable: false,
                         },
                     );
                 }
@@ -1340,6 +1512,300 @@ impl<'a> Lowerer<'a> {
             },
             wasm_ty,
         })
+    }
+
+    fn lower_letrec(
+        &mut self,
+        bindings: &[TypedLetRecBinding],
+        body: &[TypedExpr],
+        subst: &HashMap<TypeVarId, ConcreteType>,
+        outer_scope: &HashMap<String, ScopeBinding>,
+        ctx: &mut FuncBuildCtx,
+        wasm_ty: Option<WasmValType>,
+    ) -> Result<LoweredExpr, CompileError> {
+        struct PendingRec {
+            name: String,
+            fn_cty: ConcreteType,
+            param_ctys: Vec<ConcreteType>,
+            ret_cty: ConcreteType,
+            sig_id: SigId,
+            local_id: LocalId,
+            func_id: FuncId,
+        }
+
+        let mut pending = Vec::with_capacity(bindings.len());
+        let mut letrec_map: HashMap<String, usize> = HashMap::new();
+
+        // Pass 1: concretize signatures, allocate outer locals and lifted function slots
+        for (idx, b) in bindings.iter().enumerate() {
+            let fn_cty = self.concretize(&b.fn_ty, subst, b.span)?;
+            let mut param_ctys = Vec::with_capacity(b.params.len());
+            for (_, pty) in &b.params {
+                param_ctys.push(self.concretize(pty, subst, b.span)?);
+            }
+            let ret_cty = self.concretize(&b.ret_ty, subst, b.span)?;
+            let sig_id = self.intern_closure_sig(&param_ctys, &ret_cty)?;
+            let local_id = ctx.alloc_local(WasmValType::ClosureRef(sig_id));
+            let lam_idx = self.lambda_counter;
+            self.lambda_counter += 1;
+            let func_id = self.alloc_func_slot(format!("lam_{lam_idx}"));
+            self.declare_func(func_id);
+
+            letrec_map.insert(b.name.clone(), idx);
+            pending.push(PendingRec {
+                name: b.name.clone(),
+                fn_cty,
+                param_ctys,
+                ret_cty,
+                sig_id,
+                local_id,
+                func_id,
+            });
+        }
+
+        // Pass 2: build each closure subtype, lift bodies, and collect backpatches
+        let mut allocs = Vec::with_capacity(bindings.len());
+        let mut backpatches = Vec::new();
+
+        for (idx, b) in bindings.iter().enumerate() {
+            let sig_id = pending[idx].sig_id;
+            let local_id = pending[idx].local_id;
+            let func_id = pending[idx].func_id;
+            let fn_cty = pending[idx].fn_cty.clone();
+            let param_ctys = pending[idx].param_ctys.clone();
+            let ret_cty = pending[idx].ret_cty.clone();
+
+            let mut bound: HashSet<String> = b.params.iter().map(|(n, _)| n.clone()).collect();
+            let mut free_vars = Vec::new();
+            for e in &b.body {
+                collect_free_locals(e, &mut bound, &mut free_vars);
+            }
+
+            let mut cap_exprs = Vec::new();
+            let mut cap_fields = Vec::new();
+            type LetRecCapture = (String, Option<(usize, ConcreteType, bool)>);
+            let mut inner_captures: Vec<LetRecCapture> = Vec::new();
+            let bp_start = backpatches.len();
+
+            for fv in free_vars {
+                if fv == b.name {
+                    // Self-reference uses `$env` directly (no capture field needed).
+                    continue;
+                }
+                if let Some(&sib_idx) = letrec_map.get(&fv) {
+                    let sib_sig = pending[sib_idx].sig_id;
+                    let sib_cty = pending[sib_idx].fn_cty.clone();
+                    let sib_local = pending[sib_idx].local_id;
+                    let wty = WasmValType::ClosureRef(sib_sig);
+                    let cap_idx = cap_fields.len();
+                    cap_fields.push(ClosureCaptureField {
+                        ty: wty,
+                        mutable_nullable: true,
+                    });
+                    cap_exprs.push(LoweredExpr {
+                        kind: LoweredExprKind::NullRef(wty),
+                        wasm_ty: Some(wty),
+                    });
+                    inner_captures.push((fv, Some((cap_idx, sib_cty, true))));
+                    backpatches.push((local_id, SubtypeId(0), cap_idx, sib_local));
+                } else {
+                    match &outer_scope[&fv] {
+                        ScopeBinding::Unit => {
+                            inner_captures.push((fv, None));
+                        }
+                        ScopeBinding::Local(lid, cty) | ScopeBinding::SelfEnv(lid, cty) => {
+                            let wty = self.to_wasm_type(cty)?.unwrap();
+                            let cap_idx = cap_fields.len();
+                            cap_fields.push(ClosureCaptureField {
+                                ty: wty,
+                                mutable_nullable: false,
+                            });
+                            cap_exprs.push(LoweredExpr {
+                                kind: LoweredExprKind::LocalGet(*lid),
+                                wasm_ty: Some(wty),
+                            });
+                            inner_captures.push((fv, Some((cap_idx, cty.clone(), false))));
+                        }
+                        ScopeBinding::Capture {
+                            index,
+                            ty,
+                            env_local,
+                            subtype_id,
+                            nullable,
+                        } => {
+                            let wty = self.to_wasm_type(ty)?.unwrap();
+                            let cap_idx = cap_fields.len();
+                            cap_fields.push(ClosureCaptureField {
+                                ty: wty,
+                                mutable_nullable: false,
+                            });
+                            cap_exprs.push(LoweredExpr {
+                                kind: LoweredExprKind::LoadCapture {
+                                    env_local: *env_local,
+                                    subtype_id: *subtype_id,
+                                    field_index: *index + 1,
+                                    nullable: *nullable,
+                                },
+                                wasm_ty: Some(wty),
+                            });
+                            inner_captures.push((fv, Some((cap_idx, ty.clone(), false))));
+                        }
+                    }
+                }
+            }
+
+            let subtype_id = self.alloc_subtype(sig_id, cap_fields);
+            for bp in &mut backpatches[bp_start..] {
+                bp.1 = subtype_id;
+            }
+
+            let mut inner_ctx = FuncBuildCtx::new();
+            let env_local = inner_ctx.alloc_param();
+
+            let mut inner_scope = HashMap::new();
+            inner_scope.insert(b.name.clone(), ScopeBinding::SelfEnv(env_local, fn_cty));
+            for (name, cap_opt) in inner_captures {
+                match cap_opt {
+                    None => {
+                        inner_scope.insert(name, ScopeBinding::Unit);
+                    }
+                    Some((cap_idx, cty, nullable)) => {
+                        inner_scope.insert(
+                            name,
+                            ScopeBinding::Capture {
+                                index: cap_idx,
+                                ty: cty,
+                                env_local,
+                                subtype_id,
+                                nullable,
+                            },
+                        );
+                    }
+                }
+            }
+
+            let mut wasm_params = Vec::new();
+            for ((pname, _), cty) in b.params.iter().zip(param_ctys.into_iter()) {
+                if let Some(wty) = self.to_wasm_type(&cty)? {
+                    let lid = inner_ctx.alloc_param();
+                    wasm_params.push((lid, wty));
+                    inner_scope.insert(pname.clone(), ScopeBinding::Local(lid, cty));
+                } else {
+                    inner_scope.insert(pname.clone(), ScopeBinding::Unit);
+                }
+            }
+
+            let wasm_ret = self.to_wasm_type(&ret_cty)?;
+            let mut lowered_body = Vec::with_capacity(b.body.len());
+            for e in &b.body {
+                lowered_body.push(self.lower_expr(e, subst, &inner_scope, &mut inner_ctx)?);
+            }
+
+            let func = &mut self.funcs[func_id.0];
+            func.env = Some(ClosureEnvInfo {
+                env_local,
+                sig_id,
+                subtype_id,
+            });
+            func.params = wasm_params;
+            func.locals = inner_ctx.locals;
+            func.ret = wasm_ret;
+            func.body = lowered_body;
+
+            allocs.push((local_id, subtype_id, func_id, cap_exprs));
+        }
+
+        // Pass 3: lower the `letrec` body with all bindings in scope
+        let mut body_scope = outer_scope.clone();
+        for p in pending {
+            body_scope.insert(p.name, ScopeBinding::Local(p.local_id, p.fn_cty));
+        }
+        let mut lowered_body = Vec::with_capacity(body.len());
+        for e in body {
+            lowered_body.push(self.lower_expr(e, subst, &body_scope, ctx)?);
+        }
+
+        Ok(LoweredExpr {
+            kind: LoweredExprKind::LetRec {
+                allocs,
+                backpatches,
+                body: lowered_body,
+            },
+            wasm_ty,
+        })
+    }
+
+    fn lower_builtin_call(
+        &mut self,
+        builtin: Builtin,
+        concrete_args: &[ConcreteType],
+        args: Vec<LoweredExpr>,
+        wasm_ty: Option<WasmValType>,
+    ) -> Result<LoweredExpr, CompileError> {
+        match builtin {
+            Builtin::ArrayLen => {
+                let target = self.intern_array_target(&concrete_args[0])?;
+                let arg = args.into_iter().next().unwrap();
+                Ok(LoweredExpr {
+                    kind: LoweredExprKind::ArrayLen {
+                        target,
+                        arg: Box::new(arg),
+                    },
+                    wasm_ty,
+                })
+            }
+            Builtin::ArrayMake
+            | Builtin::ArrayInit
+            | Builtin::ArrayGet
+            | Builtin::ArraySet
+            | Builtin::ArraySlice
+            | Builtin::ArrayConcat
+            | Builtin::ArrayPush => {
+                let elem_cty = &concrete_args[0];
+                let target = self.intern_array_target(elem_cty)?;
+                let helper = match builtin {
+                    Builtin::ArrayMake => ArrayHelper::Make(target),
+                    Builtin::ArrayInit => {
+                        let sig_id = self.intern_closure_sig(&[ConcreteType::I64], elem_cty)?;
+                        ArrayHelper::Init(target, sig_id)
+                    }
+                    Builtin::ArrayGet => ArrayHelper::Get(target),
+                    Builtin::ArraySet => ArrayHelper::Set(target),
+                    Builtin::ArraySlice => ArrayHelper::Slice(target),
+                    Builtin::ArrayConcat => ArrayHelper::Concat(target),
+                    Builtin::ArrayPush => ArrayHelper::Push(target),
+                    _ => unreachable!(),
+                };
+                self.register_array_helper(helper);
+                Ok(LoweredExpr {
+                    kind: LoweredExprKind::ArrayHelperCall { helper, args },
+                    wasm_ty,
+                })
+            }
+            _ => {
+                let operand_ty = concrete_args.first().cloned().unwrap_or(ConcreteType::Unit);
+                if matches!(
+                    builtin,
+                    Builtin::StrLen
+                        | Builtin::StrByteAt
+                        | Builtin::StrConcat
+                        | Builtin::StrSlice
+                        | Builtin::PrintStr
+                        | Builtin::Println
+                ) || operand_ty == ConcreteType::Str
+                {
+                    self.uses_strings = true;
+                }
+                Ok(LoweredExpr {
+                    kind: LoweredExprKind::BuiltinOp {
+                        builtin,
+                        operand_ty,
+                        args,
+                    },
+                    wasm_ty,
+                })
+            }
+        }
     }
 
     fn get_or_make_defn_wrapper(
@@ -1442,15 +1908,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         let wasm_ret = self.to_wasm_type(ret_ty)?;
-        let operand_ty = concrete_args.first().cloned().unwrap_or(ConcreteType::Unit);
-        let body = vec![LoweredExpr {
-            kind: LoweredExprKind::BuiltinOp {
-                builtin,
-                operand_ty,
-                args: op_args,
-            },
-            wasm_ty: wasm_ret,
-        }];
+        let body = vec![self.lower_builtin_call(builtin, concrete_args, op_args, wasm_ret)?];
 
         let func = &mut self.funcs[wrapper_id.0];
         func.env = Some(ClosureEnvInfo {
@@ -1607,6 +2065,7 @@ fn collect_typed_pattern_binders(pat: &TypedPattern, bound: &mut HashSet<String>
         | TypedPatternKind::FloatLit(_)
         | TypedPatternKind::BoolLit(_)
         | TypedPatternKind::CharLit(_)
+        | TypedPatternKind::StrLit(_)
         | TypedPatternKind::NilLit => {}
     }
 }
@@ -1617,6 +2076,7 @@ fn collect_free_locals(expr: &TypedExpr, bound: &mut HashSet<String>, out: &mut 
         | TypedExprKind::FloatLit(_)
         | TypedExprKind::BoolLit(_)
         | TypedExprKind::CharLit(_)
+        | TypedExprKind::StrLit(_)
         | TypedExprKind::NilLit
         | TypedExprKind::DefnRef { .. }
         | TypedExprKind::BuiltinRef { .. }
@@ -1627,7 +2087,7 @@ fn collect_free_locals(expr: &TypedExpr, bound: &mut HashSet<String>, out: &mut 
                 out.push(name.clone());
             }
         }
-        TypedExprKind::Tuple(elems) => {
+        TypedExprKind::Tuple(elems) | TypedExprKind::Array(elems) => {
             for e in elems {
                 collect_free_locals(e, bound, out);
             }
@@ -1650,6 +2110,24 @@ fn collect_free_locals(expr: &TypedExpr, bound: &mut HashSet<String>, out: &mut 
             for (bname, _, binit) in bindings {
                 collect_free_locals(binit, &mut inner_bound, out);
                 inner_bound.insert(bname.clone());
+            }
+            for e in body {
+                collect_free_locals(e, &mut inner_bound, out);
+            }
+        }
+        TypedExprKind::LetRec { bindings, body } => {
+            let mut inner_bound = bound.clone();
+            for b in bindings {
+                inner_bound.insert(b.name.clone());
+            }
+            for b in bindings {
+                let mut fn_bound = inner_bound.clone();
+                for (pname, _) in &b.params {
+                    fn_bound.insert(pname.clone());
+                }
+                for e in &b.body {
+                    collect_free_locals(e, &mut fn_bound, out);
+                }
             }
             for e in body {
                 collect_free_locals(e, &mut inner_bound, out);
@@ -1759,7 +2237,13 @@ mod tests {
 
         // Lambda captures `u` (unit -> elided) and `x` (i64 -> 1 field)
         assert_eq!(module.closure_subtypes.len(), 1);
-        assert_eq!(module.closure_subtypes[0].fields, vec![WasmValType::I64]);
+        assert_eq!(
+            module.closure_subtypes[0].fields,
+            vec![ClosureCaptureField {
+                ty: WasmValType::I64,
+                mutable_nullable: false,
+            }]
+        );
 
         // Record has 3 Wilo fields, only 1 non-unit Wasm field
         assert_eq!(module.records.len(), 1);
