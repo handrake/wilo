@@ -1,6 +1,6 @@
 # RFC-2: Compound Data (Tuples, Records, ADTs) & Pattern Matching
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-17
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`)
 - **Target:** WebAssembly Text Format (`.wat`) with WasmGC (`rec`, `sub`, `struct`, `br_on_cast`) + `tail-call`, executed via `wasmtime`

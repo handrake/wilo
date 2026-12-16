@@ -4,7 +4,7 @@
 
 **Wilo** is a statically typed, purely immutable, Clojure-style functional language written in Rust that compiles directly to standalone **WebAssembly Text Format (`.wat`)** targeting **WasmGC** and the **`tail-call`** proposal, executed via `wasmtime`.
 
-Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.md`). Write or update an RFC before introducing major language or architecture changes.
+Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.md`). Write or update an RFC before introducing major language or architecture changes. When an RFC implementation is completed, use the `sync-rfc-status` skill (`.agents/skills/sync-rfc-status/SKILL.md`) to update its `- **Status:**` header (`Draft` → `Implemented`) and keep `README.md` in sync.
 
 ## Architectural Invariants
 

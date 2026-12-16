@@ -1,6 +1,6 @@
 # RFC-1: Wilo Core Language & WasmGC Compiler Architecture (Milestone 1)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-16
 - **Target:** WebAssembly Text Format (`.wat`) with WasmGC + `tail-call`, executed via `wasmtime`
 
