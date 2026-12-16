@@ -10,7 +10,7 @@ Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.
 
 - **Zero external Rust dependencies:** The compiler (`Cargo.toml`) must stay `std`-only. Do not add third-party crates (no LLVM, `wasm-encoder`, `wasmtime` crate, parser generators, etc.) unless explicitly approved.
 - **Direct WAT emission, no heavy IR:** Preserve the lightweight pipeline:
-  `src/lexer.rs` → `src/parser.rs` → `src/typecheck.rs` → `src/lower.rs` → `src/emit_wat.rs`
+  `src/lexer.rs` → `src/parser.rs` → `src/typecheck/` → `src/lower/` → `src/emit_wat/`
 - **WasmGC from day one (no linear-memory heap):** All heap objects (closures, future compound types) live on the WasmGC heap. Linear memory is strictly a 1-page scratch buffer exported as `(memory (export "memory") 1)` for WASI Preview 1 `fd_write` I/O.
 - **No boxing:** Polymorphism is compiled via full monomorphization starting from `main`.
 - **Constrained Rank-1 Hindley-Milner:** Built-in constraints (`Num`, `Int`, `Float`, `Ord`, `Eq`) with numeric defaulting (`Int`/`Num` → `i64`, `Float` → `f64`) at monomorphization time. Top-level `defn`s use SCC-ordered mutual recursion without polymorphic recursion.

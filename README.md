@@ -96,9 +96,9 @@ Wilo compiles source files through a direct, lightweight pipeline:
 Source (.wilo)
   -> src/lexer.rs      Tokenization with source spans
   -> src/parser.rs     Clojure-style S-expression AST parser
-  -> src/typecheck.rs  Constrained Rank-1 HM inference, SCCs, match exhaustiveness
-  -> src/lower.rs      Monomorphization, recursive GC type interning, closure lifting
-  -> src/emit_wat.rs   Direct WasmGC + tail-call WAT emission with WASI Preview 1 shim
+  -> src/typecheck/    Constrained Rank-1 HM inference, SCCs, match exhaustiveness
+  -> src/lower/        Monomorphization, recursive GC type interning, closure lifting
+  -> src/emit_wat/     Direct WasmGC + tail-call WAT emission with WASI Preview 1 shim
 ```
 
 ### Repository Layout
