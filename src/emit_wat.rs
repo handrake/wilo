@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use crate::lower::{
-    FuncId, LocalId, LoweredExpr, LoweredExprKind, LoweredFunc, LoweredModule, SigId, WasmValType,
+    AdtId, FuncId, LocalId, LoweredExpr, LoweredExprKind, LoweredFunc, LoweredModule,
+    LoweredPattern, RecordId, SigId, TupleId, WasmValType,
 };
 use crate::typecheck::Builtin;
 use crate::types::ConcreteType;
@@ -11,6 +12,7 @@ pub fn emit_wat(module: &LoweredModule) -> String {
     let mut emitter = WatEmitter {
         module,
         out: String::new(),
+        label_counter: 0,
     };
     emitter.emit_module();
     emitter.out
@@ -19,56 +21,109 @@ pub fn emit_wat(module: &LoweredModule) -> String {
 struct WatEmitter<'a> {
     module: &'a LoweredModule,
     out: String,
+    label_counter: usize,
 }
 
 impl<'a> WatEmitter<'a> {
+    fn next_label(&mut self) -> usize {
+        let id = self.label_counter;
+        self.label_counter += 1;
+        id
+    }
+
     fn emit_module(&mut self) {
         self.out.push_str("(module\n");
 
-        // 1. WasmGC closure rec groups (base closure struct + typed function signature)
-        for sig in &self.module.closure_sigs {
-            let sid = sig.id.0;
+        // 1. Unified WasmGC `rec` group (supertypes before subtypes) so arbitrary
+        // recursion across ADTs, records, tuples, and closures always validates.
+        let has_types = !self.module.closure_sigs.is_empty()
+            || !self.module.tuples.is_empty()
+            || !self.module.records.is_empty()
+            || !self.module.adts.is_empty();
+
+        if has_types {
             writeln!(self.out, "  (rec").unwrap();
-            writeln!(
-                self.out,
-                "    (type $clo_{sid} (sub (struct (field $code (ref $fn_{sid})))))"
-            )
-            .unwrap();
-            write!(
-                self.out,
-                "    (type $fn_{sid} (func (param (ref $clo_{sid}))"
-            )
-            .unwrap();
-            for p in &sig.params {
-                write!(self.out, " (param {})", format_val_type(*p)).unwrap();
+
+            // 1a. Closure base structs and typed function signatures
+            for sig in &self.module.closure_sigs {
+                let sid = sig.id.0;
+                writeln!(
+                    self.out,
+                    "    (type $clo_{sid} (sub (struct (field $code (ref $fn_{sid})))))"
+                )
+                .unwrap();
+                write!(
+                    self.out,
+                    "    (type $fn_{sid} (func (param (ref $clo_{sid}))"
+                )
+                .unwrap();
+                for p in &sig.params {
+                    write!(self.out, " (param {})", format_val_type(*p)).unwrap();
+                }
+                if let Some(r) = sig.ret {
+                    write!(self.out, " (result {})", format_val_type(r)).unwrap();
+                }
+                writeln!(self.out, "))").unwrap();
             }
-            if let Some(r) = sig.ret {
-                write!(self.out, " (result {})", format_val_type(r)).unwrap();
+
+            // 1b. Tuple structs
+            for tup in &self.module.tuples {
+                write!(self.out, "    (type $tup_{} (struct", tup.id.0).unwrap();
+                for (i, fty) in tup.fields.iter().enumerate() {
+                    write!(self.out, " (field $f{i} {})", format_val_type(*fty)).unwrap();
+                }
+                writeln!(self.out, "))").unwrap();
             }
-            writeln!(self.out, "))").unwrap();
-            writeln!(self.out, "  )").unwrap();
+
+            // 1c. Record structs
+            for rec in &self.module.records {
+                write!(self.out, "    (type $rec_{} (struct", rec.id.0).unwrap();
+                for (i, fty) in rec.fields.iter().enumerate() {
+                    write!(self.out, " (field $f{i} {})", format_val_type(*fty)).unwrap();
+                }
+                writeln!(self.out, "))").unwrap();
+            }
+
+            // 1d. ADT base structs
+            for adt in &self.module.adts {
+                writeln!(self.out, "    (type $adt_{} (sub (struct)))", adt.id.0).unwrap();
+            }
+
+            // 1e. ADT variant subtypes
+            for adt in &self.module.adts {
+                let aid = adt.id.0;
+                for (v_idx, v) in adt.variants.iter().enumerate() {
+                    write!(
+                        self.out,
+                        "    (type $adt_{aid}_v{v_idx} (sub final $adt_{aid} (struct"
+                    )
+                    .unwrap();
+                    for (i, fty) in v.fields.iter().enumerate() {
+                        write!(self.out, " (field $f{i} {})", format_val_type(*fty)).unwrap();
+                    }
+                    writeln!(self.out, ")))").unwrap();
+                }
+            }
+
+            // 1f. Closure subtypes
+            for sub in &self.module.closure_subtypes {
+                let sub_id = sub.id.0;
+                let sid = sub.sig_id.0;
+                write!(
+                    self.out,
+                    "    (type $clo_sub_{sub_id} (sub final $clo_{sid} (struct (field $code (ref $fn_{sid}))"
+                )
+                .unwrap();
+                for (i, field_ty) in sub.fields.iter().enumerate() {
+                    write!(self.out, " (field $cap{i} {})", format_val_type(*field_ty)).unwrap();
+                }
+                writeln!(self.out, ")))").unwrap();
+            }
+
+            writeln!(self.out, "  )\n").unwrap();
         }
 
-        // 2. Concrete closure subtypes
-        for sub in &self.module.closure_subtypes {
-            let sub_id = sub.id.0;
-            let sid = sub.sig_id.0;
-            write!(
-                self.out,
-                "  (type $clo_sub_{sub_id} (sub final $clo_{sid} (struct (field $code (ref $fn_{sid}))"
-            )
-            .unwrap();
-            for (i, field_ty) in sub.fields.iter().enumerate() {
-                write!(self.out, " (field $cap{i} {})", format_val_type(*field_ty)).unwrap();
-            }
-            writeln!(self.out, ")))").unwrap();
-        }
-
-        if !self.module.closure_sigs.is_empty() {
-            self.out.push('\n');
-        }
-
-        // 3. WASI Preview 1 imports + scratch linear memory for I/O and clock
+        // 2. WASI Preview 1 imports + exported scratch linear memory for I/O and clock
         self.out.push_str(
             "  (import \"wasi_snapshot_preview1\" \"fd_write\"\n\
              \x20   (func $fd_write (param i32 i32 i32 i32) (result i32)))\n\
@@ -77,7 +132,7 @@ impl<'a> WatEmitter<'a> {
              \x20 (memory (export \"memory\") 1)\n\n",
         );
 
-        // 4. Declarative element segment for all functions referenced by `ref.func`
+        // 3. Declarative element segment for all functions referenced by `ref.func`
         if !self.module.declared_funcs.is_empty() {
             self.out.push_str("  (elem declare func");
             for fid in &self.module.declared_funcs {
@@ -86,7 +141,7 @@ impl<'a> WatEmitter<'a> {
             self.out.push_str(")\n\n");
         }
 
-        // 5. Built-in runtime shims (`print-char`, `print-i64`, `clock-ns`)
+        // 4. Built-in runtime shims (`print-char`, `print-i64`, `clock-ns`)
         // Scratch linear memory layout (1 page):
         //   0..3   : iov.buf
         //   4..7   : iov.len
@@ -148,13 +203,13 @@ impl<'a> WatEmitter<'a> {
              \x20   (i64.load (i32.const 16)))\n\n",
         );
 
-        // 6. All monomorphized / lifted functions
+        // 5. All monomorphized / lifted functions
         for func in &self.module.funcs {
             self.emit_func(func);
             self.out.push('\n');
         }
 
-        // 7. WASI `_start` entrypoint
+        // 6. WASI `_start` entrypoint
         writeln!(
             self.out,
             "  (func (export \"_start\")\n    call {})",
@@ -192,7 +247,7 @@ impl<'a> WatEmitter<'a> {
 
         let mut nullable_locals = HashSet::new();
         for (lid, ty) in &func.locals {
-            if matches!(ty, WasmValType::ClosureRef(_)) {
+            if ty.is_gc_ref() {
                 nullable_locals.insert(*lid);
             }
             writeln!(
@@ -206,6 +261,15 @@ impl<'a> WatEmitter<'a> {
 
         self.emit_seq(&func.body, true, &nullable_locals, 4);
         self.out.push_str("  )\n");
+    }
+
+    fn emit_local_get(&mut self, lid: LocalId, nullable_locals: &HashSet<LocalId>, indent: usize) {
+        self.indent(indent);
+        writeln!(self.out, "local.get $l{}", lid.0).unwrap();
+        if nullable_locals.contains(&lid) {
+            self.indent(indent);
+            self.out.push_str("ref.as_non_null\n");
+        }
     }
 
     fn emit_seq(
@@ -255,12 +319,7 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "f64.const {}", format_f64(*v)).unwrap();
             }
             LoweredExprKind::LocalGet(lid) => {
-                self.indent(indent);
-                writeln!(self.out, "local.get $l{}", lid.0).unwrap();
-                if nullable_locals.contains(lid) {
-                    self.indent(indent);
-                    self.out.push_str("ref.as_non_null\n");
-                }
+                self.emit_local_get(*lid, nullable_locals, indent);
             }
             LoweredExprKind::LoadCapture {
                 env_local,
@@ -279,6 +338,103 @@ impl<'a> WatEmitter<'a> {
                     field_index - 1
                 )
                 .unwrap();
+            }
+            LoweredExprKind::MakeTuple { tuple_id, args } => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                self.indent(indent);
+                writeln!(self.out, "struct.new $tup_{}", tuple_id.0).unwrap();
+            }
+            LoweredExprKind::TupleGet {
+                target,
+                tuple_id,
+                wasm_field_idx,
+            } => {
+                self.emit_expr(target, false, nullable_locals, indent);
+                self.indent(indent);
+                if let Some(wf) = wasm_field_idx {
+                    writeln!(self.out, "struct.get $tup_{} $f{wf}", tuple_id.0).unwrap();
+                } else {
+                    self.out.push_str("drop\n");
+                }
+            }
+            LoweredExprKind::MakeRecord { record_id, args } => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                self.indent(indent);
+                writeln!(self.out, "struct.new $rec_{}", record_id.0).unwrap();
+            }
+            LoweredExprKind::RecordGet {
+                target,
+                record_id,
+                wasm_field_idx,
+            } => {
+                self.emit_expr(target, false, nullable_locals, indent);
+                self.indent(indent);
+                if let Some(wf) = wasm_field_idx {
+                    writeln!(self.out, "struct.get $rec_{} $f{wf}", record_id.0).unwrap();
+                } else {
+                    self.out.push_str("drop\n");
+                }
+            }
+            LoweredExprKind::MakeVariant {
+                adt_id,
+                variant_idx,
+                args,
+            } => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                self.indent(indent);
+                writeln!(self.out, "struct.new $adt_{}_v{variant_idx}", adt_id.0).unwrap();
+            }
+            LoweredExprKind::Match {
+                scrutinee,
+                scrutinee_local,
+                arms,
+            } => {
+                self.emit_expr(scrutinee, false, nullable_locals, indent);
+                if let Some(slid) = scrutinee_local {
+                    self.indent(indent);
+                    writeln!(self.out, "local.set $l{}", slid.0).unwrap();
+                }
+
+                let match_id = self.next_label();
+                let end_label = format!("$m{match_id}");
+                self.indent(indent);
+                if let Some(res) = expr.wasm_ty {
+                    writeln!(self.out, "block {end_label} (result {})", format_val_type(res))
+                        .unwrap();
+                } else {
+                    writeln!(self.out, "block {end_label}").unwrap();
+                }
+
+                for (arm_idx, arm) in arms.iter().enumerate() {
+                    let fail_label = format!("$f{match_id}_{arm_idx}");
+                    self.indent(indent + 2);
+                    writeln!(self.out, "block {fail_label}").unwrap();
+
+                    self.emit_pattern(
+                        &arm.pattern,
+                        *scrutinee_local,
+                        &fail_label,
+                        nullable_locals,
+                        indent + 4,
+                    );
+                    self.emit_seq(&arm.body, in_tail, nullable_locals, indent + 4);
+                    self.indent(indent + 4);
+                    writeln!(self.out, "br {end_label}").unwrap();
+
+                    self.indent(indent + 2);
+                    self.out.push_str("end\n");
+                }
+
+                self.indent(indent + 2);
+                self.out.push_str("unreachable\n");
+                self.indent(indent);
+                self.out.push_str("end\n");
             }
             LoweredExprKind::Let { bindings, body } => {
                 for (lid_opt, init) in bindings {
@@ -333,31 +489,20 @@ impl<'a> WatEmitter<'a> {
                 callee_local,
                 args,
             } => {
-                // Evaluate closure expression once into scratch local
                 self.emit_expr(callee, false, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "local.set $l{}", callee_local.0).unwrap();
 
-                // Arg 0: $env
-                self.indent(indent);
-                writeln!(self.out, "local.get $l{}", callee_local.0).unwrap();
-                self.indent(indent);
-                self.out.push_str("ref.as_non_null\n");
+                self.emit_local_get(*callee_local, nullable_locals, indent);
 
-                // Remaining user args
                 for arg in args {
                     self.emit_expr(arg, false, nullable_locals, indent);
                 }
 
-                // Function reference from closure field 0 (`$code`)
-                self.indent(indent);
-                writeln!(self.out, "local.get $l{}", callee_local.0).unwrap();
-                self.indent(indent);
-                self.out.push_str("ref.as_non_null\n");
+                self.emit_local_get(*callee_local, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "struct.get $clo_{} $code", sig_id.0).unwrap();
 
-                // Invoke closure
                 self.indent(indent);
                 let op = if in_tail {
                     "return_call_ref"
@@ -378,6 +523,165 @@ impl<'a> WatEmitter<'a> {
                 }
                 self.indent(indent);
                 writeln!(self.out, "struct.new $clo_sub_{}", subtype_id.0).unwrap();
+            }
+        }
+    }
+
+    fn emit_pattern(
+        &mut self,
+        pat: &LoweredPattern,
+        target: Option<LocalId>,
+        fail_label: &str,
+        nullable_locals: &HashSet<LocalId>,
+        indent: usize,
+    ) {
+        match pat {
+            LoweredPattern::Wildcard | LoweredPattern::Bind(None) => {}
+            LoweredPattern::Bind(Some(dst)) => {
+                let src = target.expect("non-unit pattern binding requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "local.set $l{}", dst.0).unwrap();
+            }
+            LoweredPattern::I32Lit(v) => {
+                let src = target.expect("i32 literal pattern requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "i32.const {v}").unwrap();
+                self.indent(indent);
+                self.out.push_str("i32.ne\n");
+                self.indent(indent);
+                writeln!(self.out, "br_if {fail_label}").unwrap();
+            }
+            LoweredPattern::I64Lit(v) => {
+                let src = target.expect("i64 literal pattern requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "i64.const {v}").unwrap();
+                self.indent(indent);
+                self.out.push_str("i64.ne\n");
+                self.indent(indent);
+                writeln!(self.out, "br_if {fail_label}").unwrap();
+            }
+            LoweredPattern::F32Lit(v) => {
+                let src = target.expect("f32 literal pattern requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "f32.const {}", format_f32(*v)).unwrap();
+                self.indent(indent);
+                self.out.push_str("f32.ne\n");
+                self.indent(indent);
+                writeln!(self.out, "br_if {fail_label}").unwrap();
+            }
+            LoweredPattern::F64Lit(v) => {
+                let src = target.expect("f64 literal pattern requires target local");
+                self.emit_local_get(src, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "f64.const {}", format_f64(*v)).unwrap();
+                self.indent(indent);
+                self.out.push_str("f64.ne\n");
+                self.indent(indent);
+                writeln!(self.out, "br_if {fail_label}").unwrap();
+            }
+            LoweredPattern::Tuple { tuple_id, fields } => {
+                let src = target.expect("tuple pattern requires target local");
+                let struct_name = format!("$tup_{}", tuple_id.0);
+                self.emit_struct_subpatterns(
+                    src,
+                    &struct_name,
+                    fields,
+                    fail_label,
+                    nullable_locals,
+                    indent,
+                );
+            }
+            LoweredPattern::Record { record_id, fields } => {
+                let src = target.expect("record pattern requires target local");
+                let struct_name = format!("$rec_{}", record_id.0);
+                self.emit_struct_subpatterns(
+                    src,
+                    &struct_name,
+                    fields,
+                    fail_label,
+                    nullable_locals,
+                    indent,
+                );
+            }
+            LoweredPattern::Variant {
+                adt_id,
+                variant_idx,
+                casted_local,
+                fields,
+            } => {
+                let src = target.expect("variant pattern requires target local");
+                let aid = adt_id.0;
+                let cast_lbl = format!("$c{}", self.next_label());
+                let variant_ty = format!("$adt_{aid}_v{variant_idx}");
+
+                self.indent(indent);
+                writeln!(self.out, "block {cast_lbl} (result (ref {variant_ty}))").unwrap();
+                self.emit_local_get(src, nullable_locals, indent + 2);
+                self.indent(indent + 2);
+                writeln!(
+                    self.out,
+                    "br_on_cast {cast_lbl} (ref $adt_{aid}) (ref {variant_ty})"
+                )
+                .unwrap();
+                self.indent(indent + 2);
+                self.out.push_str("drop\n");
+                self.indent(indent + 2);
+                writeln!(self.out, "br {fail_label}").unwrap();
+                self.indent(indent);
+                self.out.push_str("end\n");
+
+                if let Some(clid) = casted_local {
+                    self.indent(indent);
+                    writeln!(self.out, "local.set $l{}", clid.0).unwrap();
+                    self.emit_struct_subpatterns(
+                        *clid,
+                        &variant_ty,
+                        fields,
+                        fail_label,
+                        nullable_locals,
+                        indent,
+                    );
+                } else {
+                    self.indent(indent);
+                    self.out.push_str("drop\n");
+                    // Still recurse into any unit sub-patterns (no-op)
+                    for (_, _, sp) in fields {
+                        self.emit_pattern(sp, None, fail_label, nullable_locals, indent);
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_struct_subpatterns(
+        &mut self,
+        struct_local: LocalId,
+        struct_name: &str,
+        fields: &[(Option<usize>, Option<LocalId>, LoweredPattern)],
+        fail_label: &str,
+        nullable_locals: &HashSet<LocalId>,
+        indent: usize,
+    ) {
+        for (wf_opt, sub_local_opt, sub_pat) in fields {
+            if matches!(sub_pat, LoweredPattern::Wildcard) {
+                continue;
+            }
+            match (wf_opt, sub_local_opt) {
+                (Some(wf), Some(sub_lid)) => {
+                    self.emit_local_get(struct_local, nullable_locals, indent);
+                    self.indent(indent);
+                    writeln!(self.out, "struct.get {struct_name} $f{wf}").unwrap();
+                    self.indent(indent);
+                    writeln!(self.out, "local.set $l{}", sub_lid.0).unwrap();
+                    self.emit_pattern(sub_pat, Some(*sub_lid), fail_label, nullable_locals, indent);
+                }
+                _ => {
+                    self.emit_pattern(sub_pat, None, fail_label, nullable_locals, indent);
+                }
             }
         }
     }
@@ -453,7 +757,6 @@ impl<'a> WatEmitter<'a> {
                 _ => unreachable!("invalid operand type for neg"),
             },
             Builtin::Eq | Builtin::Ne if *operand_ty == ConcreteType::Unit => {
-                // Evaluate both operands for side effects; two units are always equal
                 self.emit_expr(&args[0], false, nullable_locals, indent);
                 self.emit_expr(&args[1], false, nullable_locals, indent);
                 self.indent(indent);
@@ -547,6 +850,10 @@ fn format_val_type(ty: WasmValType) -> String {
         WasmValType::F32 => "f32".into(),
         WasmValType::F64 => "f64".into(),
         WasmValType::ClosureRef(SigId(id)) => format!("(ref $clo_{id})"),
+        WasmValType::TupleRef(TupleId(id)) => format!("(ref $tup_{id})"),
+        WasmValType::RecordRef(RecordId(id)) => format!("(ref $rec_{id})"),
+        WasmValType::AdtRef(AdtId(id)) => format!("(ref $adt_{id})"),
+        WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref $adt_{id}_v{v})"),
     }
 }
 
@@ -557,6 +864,10 @@ fn format_local_type(ty: WasmValType) -> String {
         WasmValType::F32 => "f32".into(),
         WasmValType::F64 => "f64".into(),
         WasmValType::ClosureRef(SigId(id)) => format!("(ref null $clo_{id})"),
+        WasmValType::TupleRef(TupleId(id)) => format!("(ref null $tup_{id})"),
+        WasmValType::RecordRef(RecordId(id)) => format!("(ref null $rec_{id})"),
+        WasmValType::AdtRef(AdtId(id)) => format!("(ref null $adt_{id})"),
+        WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref null $adt_{id}_v{v})"),
     }
 }
 

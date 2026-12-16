@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Defn, Expr, FloatWidth, IntWidth, PrimType, Program, TypeExpr};
+use crate::ast::{
+    Defn, Expr, FieldAccess, FloatWidth, IntWidth, Pattern, PrimType, Program, TypeExpr,
+};
 use crate::span::{CompileError, Span, Spanned};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
@@ -72,7 +74,32 @@ impl Builtin {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypedRecordDef {
+    pub name: String,
+    pub type_params: Vec<TypeVarId>,
+    pub fields: Vec<(String, Type)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedVariantDef {
+    pub name: String,
+    pub fields: Vec<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedAdtDef {
+    pub name: String,
+    pub type_params: Vec<TypeVarId>,
+    pub variants: Vec<TypedVariantDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedProgram {
+    pub records: HashMap<String, TypedRecordDef>,
+    pub adts: HashMap<String, TypedAdtDef>,
     pub defns: HashMap<String, TypedDefn>,
     pub defn_order: Vec<String>,
     pub var_constraints: HashMap<TypeVarId, Constraint>,
@@ -84,6 +111,43 @@ pub struct TypedDefn {
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub body: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedPattern {
+    pub kind: TypedPatternKind,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypedPatternKind {
+    Wildcard,
+    Var(String),
+    IntLit(i128),
+    FloatLit(f64),
+    BoolLit(bool),
+    CharLit(char),
+    NilLit,
+    Tuple(Vec<TypedPattern>),
+    Record {
+        record_name: String,
+        type_args: Vec<Type>,
+        args: Vec<TypedPattern>,
+    },
+    Variant {
+        adt_name: String,
+        variant_idx: usize,
+        type_args: Vec<Type>,
+        args: Vec<TypedPattern>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedMatchArm {
+    pub pattern: TypedPattern,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -110,6 +174,31 @@ pub enum TypedExprKind {
     BuiltinRef {
         builtin: Builtin,
         type_args: Vec<Type>,
+    },
+    RecordCtorRef {
+        record_name: String,
+        type_args: Vec<Type>,
+    },
+    VariantCtorRef {
+        adt_name: String,
+        variant_idx: usize,
+        variant_name: String,
+        type_args: Vec<Type>,
+    },
+    Tuple(Vec<TypedExpr>),
+    TupleGet {
+        target: Box<TypedExpr>,
+        index: usize,
+    },
+    RecordGet {
+        target: Box<TypedExpr>,
+        record_name: String,
+        type_args: Vec<Type>,
+        field_index: usize,
+    },
+    Match {
+        scrutinee: Box<TypedExpr>,
+        arms: Vec<TypedMatchArm>,
     },
     Let {
         bindings: Vec<(String, Type, TypedExpr)>,
@@ -139,10 +228,23 @@ enum VarState {
 }
 
 #[derive(Clone)]
+enum CtorKind {
+    Record {
+        record_name: String,
+    },
+    Variant {
+        adt_name: String,
+        variant_idx: usize,
+        variant_name: String,
+    },
+}
+
+#[derive(Clone)]
 enum EnvEntry {
     Local(Type),
     SameSccDefn { name: String, ty: Type },
     PolyDefn { name: String, scheme: Scheme },
+    Ctor { kind: CtorKind, scheme: Scheme },
 }
 
 pub fn typecheck(program: &Program) -> Result<TypedProgram, CompileError> {
@@ -153,6 +255,10 @@ pub fn typecheck(program: &Program) -> Result<TypedProgram, CompileError> {
 struct TypeChecker {
     vars: Vec<VarState>,
     global_env: HashMap<String, EnvEntry>,
+    type_arities: HashMap<String, usize>,
+    records: HashMap<String, TypedRecordDef>,
+    adts: HashMap<String, TypedAdtDef>,
+    ctors: HashMap<String, (CtorKind, Scheme)>,
 }
 
 impl TypeChecker {
@@ -160,6 +266,10 @@ impl TypeChecker {
         Self {
             vars: Vec::new(),
             global_env: HashMap::new(),
+            type_arities: HashMap::new(),
+            records: HashMap::new(),
+            adts: HashMap::new(),
+            ctors: HashMap::new(),
         }
     }
 
@@ -196,6 +306,12 @@ impl TypeChecker {
                 let r = self.resolve_deep(&ret);
                 Type::Func(ps, Box::new(r))
             }
+            Type::Tuple(elems) => {
+                Type::Tuple(elems.iter().map(|e| self.resolve_deep(e)).collect())
+            }
+            Type::Named(name, args) => {
+                Type::Named(name, args.iter().map(|a| self.resolve_deep(a)).collect())
+            }
         }
     }
 
@@ -213,6 +329,8 @@ impl TypeChecker {
             Type::Func(params, ret) => {
                 params.iter().any(|p| self.occurs(needle, p)) || self.occurs(needle, &ret)
             }
+            Type::Tuple(elems) => elems.iter().any(|e| self.occurs(needle, e)),
+            Type::Named(_, args) => args.iter().any(|a| self.occurs(needle, a)),
         }
     }
 
@@ -256,12 +374,12 @@ impl TypeChecker {
                             ));
                         }
                     }
-                    Type::Func(_, _) => {
-                        if !c.allows_func() {
+                    Type::Func(_, _) | Type::Tuple(_) | Type::Named(_, _) => {
+                        if !c.allows_non_prim() {
                             let resolved = self.resolve_deep(&other);
                             return Err(CompileError::new(
                                 "type",
-                                format!("function type `{resolved}` does not satisfy constraint `{c}`"),
+                                format!("type `{resolved}` does not satisfy constraint `{c}`"),
                                 span,
                             ));
                         }
@@ -288,6 +406,29 @@ impl TypeChecker {
                 }
                 self.unify(&r1, &r2, span)
             }
+            (Type::Tuple(e1), Type::Tuple(e2)) => {
+                if e1.len() != e2.len() {
+                    return Err(CompileError::new(
+                        "type",
+                        format!(
+                            "tuple arity mismatch: expected {} element(s), found {}",
+                            e1.len(),
+                            e2.len()
+                        ),
+                        span,
+                    ));
+                }
+                for (a, b) in e1.iter().zip(e2.iter()) {
+                    self.unify(a, b, span)?;
+                }
+                Ok(())
+            }
+            (Type::Named(n1, a1), Type::Named(n2, a2)) if n1 == n2 && a1.len() == a2.len() => {
+                for (x, y) in a1.iter().zip(a2.iter()) {
+                    self.unify(x, y, span)?;
+                }
+                Ok(())
+            }
             (t1, t2) => {
                 let d1 = self.resolve_deep(&t1);
                 let d2 = self.resolve_deep(&t2);
@@ -300,13 +441,62 @@ impl TypeChecker {
         }
     }
 
-    fn lower_type_expr(&self, te: &TypeExpr) -> Type {
+    fn lower_type_expr(
+        &self,
+        te: &TypeExpr,
+        type_params: &HashMap<String, TypeVarId>,
+    ) -> Result<Type, CompileError> {
         match te {
-            TypeExpr::Prim(p) => Type::Prim(*p),
-            TypeExpr::Func(params, ret) => Type::Func(
-                params.iter().map(|p| self.lower_type_expr(p)).collect(),
-                Box::new(self.lower_type_expr(ret)),
-            ),
+            TypeExpr::Prim(p) => Ok(Type::Prim(*p)),
+            TypeExpr::Func(params, ret) => {
+                let mut ps = Vec::with_capacity(params.len());
+                for p in params {
+                    ps.push(self.lower_type_expr(p, type_params)?);
+                }
+                let r = self.lower_type_expr(ret, type_params)?;
+                Ok(Type::Func(ps, Box::new(r)))
+            }
+            TypeExpr::Tuple(elems) => {
+                let mut es = Vec::with_capacity(elems.len());
+                for e in elems {
+                    es.push(self.lower_type_expr(e, type_params)?);
+                }
+                Ok(Type::Tuple(es))
+            }
+            TypeExpr::Named(name, args, span) => {
+                if let Some(&tv) = type_params.get(name) {
+                    if !args.is_empty() {
+                        return Err(CompileError::new(
+                            "type",
+                            format!("type parameter `{name}` cannot take type arguments"),
+                            *span,
+                        ));
+                    }
+                    return Ok(Type::Var(tv));
+                }
+                let Some(&arity) = self.type_arities.get(name) else {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("unknown type `{name}`"),
+                        *span,
+                    ));
+                };
+                if args.len() != arity {
+                    return Err(CompileError::new(
+                        "type",
+                        format!(
+                            "type `{name}` expects {arity} type argument(s), found {}",
+                            args.len()
+                        ),
+                        *span,
+                    ));
+                }
+                let mut lowered_args = Vec::with_capacity(args.len());
+                for a in args {
+                    lowered_args.push(self.lower_type_expr(a, type_params)?);
+                }
+                Ok(Type::Named(name.clone(), lowered_args))
+            }
         }
     }
 
@@ -390,7 +580,211 @@ impl TypeChecker {
         }
     }
 
+    fn register_types(&mut self, program: &Program) -> Result<(), CompileError> {
+        let reserved_types = [
+            "i32", "i64", "f32", "f64", "bool", "char", "unit", "fn", "tuple",
+        ];
+
+        // Pass 1: register all nominal type names and their arities so mutually
+        // recursive records/ADTs can reference one another.
+        for rec in &program.records {
+            if reserved_types.contains(&rec.name.as_str()) {
+                return Err(CompileError::new(
+                    "type",
+                    format!("cannot redefine built-in type `{}`", rec.name),
+                    rec.span,
+                ));
+            }
+            if self
+                .type_arities
+                .insert(rec.name.clone(), rec.type_params.len())
+                .is_some()
+            {
+                return Err(CompileError::new(
+                    "type",
+                    format!("duplicate type definition `{}`", rec.name),
+                    rec.span,
+                ));
+            }
+        }
+        for adt in &program.adts {
+            if reserved_types.contains(&adt.name.as_str()) {
+                return Err(CompileError::new(
+                    "type",
+                    format!("cannot redefine built-in type `{}`", adt.name),
+                    adt.span,
+                ));
+            }
+            if self
+                .type_arities
+                .insert(adt.name.clone(), adt.type_params.len())
+                .is_some()
+            {
+                return Err(CompileError::new(
+                    "type",
+                    format!("duplicate type definition `{}`", adt.name),
+                    adt.span,
+                ));
+            }
+        }
+
+        // Pass 2: lower record field types and register record constructors.
+        for rec in &program.records {
+            if Builtin::from_name(&rec.name).is_some() {
+                return Err(CompileError::new(
+                    "type",
+                    format!("record constructor `{}` collides with built-in", rec.name),
+                    rec.span,
+                ));
+            }
+            let (tp_ids, tp_map) = self.alloc_type_params(&rec.type_params, &rec.name)?;
+            let mut seen_fields = HashSet::new();
+            let mut fields = Vec::with_capacity(rec.fields.len());
+            let mut field_tys = Vec::with_capacity(rec.fields.len());
+            for f in &rec.fields {
+                if !seen_fields.insert(f.name.clone()) {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("duplicate field `{}` in `defrecord {}`", f.name, rec.name),
+                        f.span,
+                    ));
+                }
+                let ty = self.lower_type_expr(&f.ty, &tp_map)?;
+                field_tys.push(ty.clone());
+                fields.push((f.name.clone(), ty));
+            }
+
+            let ret_ty = Type::Named(
+                rec.name.clone(),
+                tp_ids.iter().map(|&id| Type::Var(id)).collect(),
+            );
+            let scheme = Scheme {
+                quantified: tp_ids.iter().map(|&id| (id, Constraint::Any)).collect(),
+                ty: Type::Func(field_tys, Box::new(ret_ty)),
+            };
+            let ctor_kind = CtorKind::Record {
+                record_name: rec.name.clone(),
+            };
+            if self
+                .ctors
+                .insert(rec.name.clone(), (ctor_kind.clone(), scheme.clone()))
+                .is_some()
+            {
+                return Err(CompileError::new(
+                    "type",
+                    format!("duplicate constructor `{}`", rec.name),
+                    rec.span,
+                ));
+            }
+            self.global_env.insert(
+                rec.name.clone(),
+                EnvEntry::Ctor {
+                    kind: ctor_kind,
+                    scheme,
+                },
+            );
+            self.records.insert(
+                rec.name.clone(),
+                TypedRecordDef {
+                    name: rec.name.clone(),
+                    type_params: tp_ids,
+                    fields,
+                    span: rec.span,
+                },
+            );
+        }
+
+        // Pass 3: lower ADT variant types and register variant constructors.
+        for adt in &program.adts {
+            let (tp_ids, tp_map) = self.alloc_type_params(&adt.type_params, &adt.name)?;
+            let ret_ty = Type::Named(
+                adt.name.clone(),
+                tp_ids.iter().map(|&id| Type::Var(id)).collect(),
+            );
+            let mut typed_variants = Vec::with_capacity(adt.variants.len());
+            for (v_idx, v) in adt.variants.iter().enumerate() {
+                if Builtin::from_name(&v.name).is_some() {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("variant constructor `{}` collides with built-in", v.name),
+                        v.span,
+                    ));
+                }
+                let mut vfield_tys = Vec::with_capacity(v.fields.len());
+                for fte in &v.fields {
+                    vfield_tys.push(self.lower_type_expr(fte, &tp_map)?);
+                }
+                let scheme = Scheme {
+                    quantified: tp_ids.iter().map(|&id| (id, Constraint::Any)).collect(),
+                    ty: Type::Func(vfield_tys.clone(), Box::new(ret_ty.clone())),
+                };
+                let ctor_kind = CtorKind::Variant {
+                    adt_name: adt.name.clone(),
+                    variant_idx: v_idx,
+                    variant_name: v.name.clone(),
+                };
+                if self
+                    .ctors
+                    .insert(v.name.clone(), (ctor_kind.clone(), scheme.clone()))
+                    .is_some()
+                {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("duplicate constructor `{}`", v.name),
+                        v.span,
+                    ));
+                }
+                self.global_env.insert(
+                    v.name.clone(),
+                    EnvEntry::Ctor {
+                        kind: ctor_kind,
+                        scheme,
+                    },
+                );
+                typed_variants.push(TypedVariantDef {
+                    name: v.name.clone(),
+                    fields: vfield_tys,
+                    span: v.span,
+                });
+            }
+            self.adts.insert(
+                adt.name.clone(),
+                TypedAdtDef {
+                    name: adt.name.clone(),
+                    type_params: tp_ids,
+                    variants: typed_variants,
+                    span: adt.span,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    fn alloc_type_params(
+        &mut self,
+        params: &[(String, Span)],
+        owner: &str,
+    ) -> Result<(Vec<TypeVarId>, HashMap<String, TypeVarId>), CompileError> {
+        let mut ids = Vec::with_capacity(params.len());
+        let mut map = HashMap::new();
+        for (name, span) in params {
+            let id = self.fresh_var(Constraint::Any);
+            if map.insert(name.clone(), id).is_some() {
+                return Err(CompileError::new(
+                    "type",
+                    format!("duplicate type parameter `{name}` in `{owner}`"),
+                    *span,
+                ));
+            }
+            ids.push(id);
+        }
+        Ok((ids, map))
+    }
+
     fn check_program(&mut self, program: &Program) -> Result<TypedProgram, CompileError> {
+        self.register_types(program)?;
+
         let mut defn_map: HashMap<String, &Defn> = HashMap::new();
         let mut defn_order = Vec::new();
         for defn in &program.defns {
@@ -398,6 +792,13 @@ impl TypeChecker {
                 return Err(CompileError::new(
                     "type",
                     format!("cannot redefine built-in `{}`", defn.name),
+                    defn.span,
+                ));
+            }
+            if self.ctors.contains_key(&defn.name) {
+                return Err(CompileError::new(
+                    "type",
+                    format!("`defn {}` collides with data constructor", defn.name),
                     defn.span,
                 ));
             }
@@ -419,7 +820,7 @@ impl TypeChecker {
             ));
         }
 
-        // Compute top-level dependency SCCs (callees before callers)
+        let no_tp = HashMap::new();
         let sccs = compute_sccs(&defn_order, &defn_map);
         let mut typed_defns: HashMap<String, TypedDefn> = HashMap::new();
 
@@ -442,14 +843,14 @@ impl TypeChecker {
                         ));
                     }
                     let ty = match &p.ty {
-                        Some(te) => self.lower_type_expr(te),
+                        Some(te) => self.lower_type_expr(te, &no_tp)?,
                         None => self.fresh_ty(Constraint::Any),
                     };
                     param_tys.push(ty.clone());
                     params.push((p.name.clone(), ty));
                 }
                 let ret_ty = match &defn.ret_ty {
-                    Some(te) => self.lower_type_expr(te),
+                    Some(te) => self.lower_type_expr(te, &no_tp)?,
                     None => self.fresh_ty(Constraint::Any),
                 };
                 let fn_ty = Type::Func(param_tys, Box::new(ret_ty.clone()));
@@ -529,7 +930,7 @@ impl TypeChecker {
             }
         }
 
-        // Validate `main` signature is `() -> unit`
+        // Validate `main` signature is `(fn [] unit)`
         let main_defn = &typed_defns["main"];
         let expected_main = Type::Func(vec![], Box::new(Type::Prim(PrimType::Unit)));
         if main_defn.scheme.ty != expected_main || !main_defn.scheme.quantified.is_empty() {
@@ -543,7 +944,6 @@ impl TypeChecker {
             ));
         }
 
-        // Snapshot constraints of all remaining unbound type vars
         let mut var_constraints = HashMap::new();
         for (idx, state) in self.vars.iter().enumerate() {
             if let VarState::Unbound(c) = state {
@@ -552,10 +952,43 @@ impl TypeChecker {
         }
 
         Ok(TypedProgram {
+            records: self.records.clone(),
+            adts: self.adts.clone(),
             defns: typed_defns,
             defn_order,
             var_constraints,
         })
+    }
+
+    fn finalize_pattern(&mut self, pat: &mut TypedPattern) {
+        pat.ty = self.resolve_deep(&pat.ty);
+        match &mut pat.kind {
+            TypedPatternKind::Wildcard
+            | TypedPatternKind::Var(_)
+            | TypedPatternKind::IntLit(_)
+            | TypedPatternKind::FloatLit(_)
+            | TypedPatternKind::BoolLit(_)
+            | TypedPatternKind::CharLit(_)
+            | TypedPatternKind::NilLit => {}
+            TypedPatternKind::Tuple(sub) => {
+                for p in sub.iter_mut() {
+                    self.finalize_pattern(p);
+                }
+            }
+            TypedPatternKind::Record {
+                type_args, args, ..
+            }
+            | TypedPatternKind::Variant {
+                type_args, args, ..
+            } => {
+                for ta in type_args.iter_mut() {
+                    *ta = self.resolve_deep(ta);
+                }
+                for p in args.iter_mut() {
+                    self.finalize_pattern(p);
+                }
+            }
+        }
     }
 
     fn finalize_expr(
@@ -586,9 +1019,36 @@ impl TypeChecker {
                     }
                 }
             }
-            TypedExprKind::BuiltinRef { type_args, .. } => {
+            TypedExprKind::BuiltinRef { type_args, .. }
+            | TypedExprKind::RecordCtorRef { type_args, .. }
+            | TypedExprKind::VariantCtorRef { type_args, .. } => {
                 for ta in type_args.iter_mut() {
                     *ta = self.resolve_deep(ta);
+                }
+            }
+            TypedExprKind::Tuple(elems) => {
+                for e in elems.iter_mut() {
+                    self.finalize_expr(e, scc_set, scc_schemes);
+                }
+            }
+            TypedExprKind::TupleGet { target, .. } => {
+                self.finalize_expr(target, scc_set, scc_schemes);
+            }
+            TypedExprKind::RecordGet {
+                target, type_args, ..
+            } => {
+                self.finalize_expr(target, scc_set, scc_schemes);
+                for ta in type_args.iter_mut() {
+                    *ta = self.resolve_deep(ta);
+                }
+            }
+            TypedExprKind::Match { scrutinee, arms } => {
+                self.finalize_expr(scrutinee, scc_set, scc_schemes);
+                for arm in arms.iter_mut() {
+                    self.finalize_pattern(&mut arm.pattern);
+                    for e in arm.body.iter_mut() {
+                        self.finalize_expr(e, scc_set, scc_schemes);
+                    }
                 }
             }
             TypedExprKind::Let { bindings, body } => {
@@ -657,6 +1117,7 @@ impl TypeChecker {
         env: &HashMap<String, EnvEntry>,
     ) -> Result<TypedExpr, CompileError> {
         let span = expr.span;
+        let no_tp = HashMap::new();
         match &expr.node {
             Expr::IntLit(v, width) => {
                 let ty = match width {
@@ -698,13 +1159,207 @@ impl TypeChecker {
                 span,
             }),
             Expr::Var(name) => self.check_var(name, span, env),
+            Expr::Tuple(elems) => {
+                let mut typed_elems = Vec::with_capacity(elems.len());
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                for e in elems {
+                    let te = self.check_expr(e, env)?;
+                    elem_tys.push(te.ty.clone());
+                    typed_elems.push(te);
+                }
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Tuple(typed_elems),
+                    ty: Type::Tuple(elem_tys),
+                    span,
+                })
+            }
+            Expr::FieldGet { target, field } => {
+                let ttarget = self.check_expr(target, env)?;
+                let target_ty = self.resolve_shallow(&ttarget.ty);
+                match field {
+                    FieldAccess::Index(idx, fspan) => match target_ty {
+                        Type::Tuple(elems) => {
+                            if *idx >= elems.len() {
+                                return Err(CompileError::new(
+                                    "type",
+                                    format!(
+                                        "tuple index {idx} out of bounds for tuple of arity {}",
+                                        elems.len()
+                                    ),
+                                    *fspan,
+                                ));
+                            }
+                            Ok(TypedExpr {
+                                kind: TypedExprKind::TupleGet {
+                                    target: Box::new(ttarget),
+                                    index: *idx,
+                                },
+                                ty: elems[*idx].clone(),
+                                span,
+                            })
+                        }
+                        Type::Var(_) => Err(CompileError::new(
+                            "type",
+                            format!(
+                                "cannot infer tuple arity for `(get ... {idx})`; add a type annotation or use `match`"
+                            ),
+                            span,
+                        )),
+                        other => {
+                            let d = self.resolve_deep(&other);
+                            Err(CompileError::new(
+                                "type",
+                                format!("cannot index non-tuple type `{d}`"),
+                                span,
+                            ))
+                        }
+                    },
+                    FieldAccess::Name(fname, fspan) => {
+                        let (rec_name, type_args) = match target_ty {
+                            Type::Named(rname, targs) => {
+                                if !self.records.contains_key(&rname) {
+                                    return Err(CompileError::new(
+                                        "type",
+                                        format!(
+                                            "`{rname}` is not a record; use `match` for ADT values"
+                                        ),
+                                        span,
+                                    ));
+                                }
+                                (rname, targs)
+                            }
+                            Type::Var(_) => {
+                                // Infer the record type if a unique record defines `fname`.
+                                let mut matches: Vec<String> = self
+                                    .records
+                                    .values()
+                                    .filter(|r| r.fields.iter().any(|(n, _)| n == fname))
+                                    .map(|r| r.name.clone())
+                                    .collect();
+                                matches.sort();
+                                match matches.len() {
+                                    0 => {
+                                        return Err(CompileError::new(
+                                            "type",
+                                            format!("no record defines field `{fname}`"),
+                                            *fspan,
+                                        ));
+                                    }
+                                    1 => {
+                                        let rname = matches.pop().unwrap();
+                                        let tp_len = self.records[&rname].type_params.len();
+                                        let fresh_args: Vec<Type> = (0..tp_len)
+                                            .map(|_| self.fresh_ty(Constraint::Any))
+                                            .collect();
+                                        let rec_ty = Type::Named(rname.clone(), fresh_args.clone());
+                                        self.unify(&ttarget.ty, &rec_ty, target.span)?;
+                                        (rname, fresh_args)
+                                    }
+                                    _ => {
+                                        return Err(CompileError::new(
+                                            "type",
+                                            format!(
+                                                "ambiguous record field `{fname}` (defined in {}); add a type annotation",
+                                                matches.join(", ")
+                                            ),
+                                            *fspan,
+                                        ));
+                                    }
+                                }
+                            }
+                            other => {
+                                let d = self.resolve_deep(&other);
+                                return Err(CompileError::new(
+                                    "type",
+                                    format!("cannot access field `{fname}` on non-record type `{d}`"),
+                                    span,
+                                ));
+                            }
+                        };
+
+                        let rec_def = self.records[&rec_name].clone();
+                        let Some((f_idx, (_, raw_fty))) = rec_def
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (n, _))| n == fname)
+                        else {
+                            return Err(CompileError::new(
+                                "type",
+                                format!("record `{rec_name}` has no field `{fname}`"),
+                                *fspan,
+                            ));
+                        };
+
+                        let mut subst = HashMap::new();
+                        for (&tv, arg) in rec_def.type_params.iter().zip(type_args.iter()) {
+                            subst.insert(tv, arg.clone());
+                        }
+                        let field_ty = subst_type(raw_fty, &subst);
+                        Ok(TypedExpr {
+                            kind: TypedExprKind::RecordGet {
+                                target: Box::new(ttarget),
+                                record_name: rec_name,
+                                type_args,
+                                field_index: f_idx,
+                            },
+                            ty: field_ty,
+                            span,
+                        })
+                    }
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                let tscrut = self.check_expr(scrutinee, env)?;
+                let result_ty = self.fresh_ty(Constraint::Any);
+                let mut typed_arms = Vec::with_capacity(arms.len());
+
+                for arm in arms {
+                    let mut bindings: HashMap<String, Type> = HashMap::new();
+                    let tpat = self.check_pattern(&arm.pattern, &tscrut.ty, &mut bindings)?;
+                    let mut arm_env = env.clone();
+                    for (bname, bty) in bindings {
+                        arm_env.insert(bname, EnvEntry::Local(bty));
+                    }
+                    let (tbody, body_ty) = self.check_body(&arm.body, &arm_env)?;
+                    self.unify(&result_ty, &body_ty, arm.span)?;
+                    typed_arms.push(TypedMatchArm {
+                        pattern: tpat,
+                        body: tbody,
+                        span: arm.span,
+                    });
+                }
+
+                // Exhaustiveness check after all arm patterns have unified with scrutinee type
+                let resolved_scrut = self.resolve_deep(&tscrut.ty);
+                let matrix: Vec<Vec<TypedPattern>> = typed_arms
+                    .iter()
+                    .map(|a| vec![a.pattern.clone()])
+                    .collect();
+                if let Some(witness) = self.find_missing_pattern(&[resolved_scrut], &matrix) {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("non-exhaustive `match`: pattern `{}` not covered", witness[0]),
+                        span,
+                    ));
+                }
+
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Match {
+                        scrutinee: Box::new(tscrut),
+                        arms: typed_arms,
+                    },
+                    ty: result_ty,
+                    span,
+                })
+            }
             Expr::Let { bindings, body } => {
                 let mut inner_env = env.clone();
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
                 for b in bindings {
                     let val = self.check_expr(&b.value, &inner_env)?;
                     let bind_ty = if let Some(ann) = &b.ty {
-                        let expected = self.lower_type_expr(ann);
+                        let expected = self.lower_type_expr(ann, &no_tp)?;
                         self.unify(&expected, &val.ty, b.span)?;
                         expected
                     } else {
@@ -741,7 +1396,7 @@ impl TypeChecker {
                         ));
                     }
                     let ty = match &p.ty {
-                        Some(te) => self.lower_type_expr(te),
+                        Some(te) => self.lower_type_expr(te, &no_tp)?,
                         None => self.fresh_ty(Constraint::Any),
                     };
                     inner_env.insert(p.name.clone(), EnvEntry::Local(ty.clone()));
@@ -750,7 +1405,7 @@ impl TypeChecker {
                 }
                 let (typed_body, body_ty) = self.check_body(body, &inner_env)?;
                 let final_ret = if let Some(ann) = ret_ty {
-                    let expected = self.lower_type_expr(ann);
+                    let expected = self.lower_type_expr(ann, &no_tp)?;
                     self.unify(&expected, &body_ty, span)?;
                     expected
                 } else {
@@ -797,14 +1452,13 @@ impl TypeChecker {
                 })
             }
             Expr::As { ty, expr: inner } => {
-                let expected = self.lower_type_expr(ty);
+                let expected = self.lower_type_expr(ty, &no_tp)?;
                 let mut tinner = self.check_expr(inner, env)?;
                 self.unify(&expected, &tinner.ty, span)?;
                 tinner.ty = expected;
                 Ok(tinner)
             }
             Expr::Call { callee, args } => {
-                // Special case: unary negation `(- x)` when `-` is not shadowed locally
                 let tcallee = if matches!(&callee.node, Expr::Var(s) if s == "-")
                     && args.len() == 1
                     && !env.contains_key("-")
@@ -846,6 +1500,154 @@ impl TypeChecker {
         }
     }
 
+    fn check_pattern(
+        &mut self,
+        pat: &Spanned<Pattern>,
+        expected_ty: &Type,
+        bindings: &mut HashMap<String, Type>,
+    ) -> Result<TypedPattern, CompileError> {
+        let span = pat.span;
+        match &pat.node {
+            Pattern::Wildcard => Ok(TypedPattern {
+                kind: TypedPatternKind::Wildcard,
+                ty: expected_ty.clone(),
+                span,
+            }),
+            Pattern::Var(name) => {
+                if bindings.contains_key(name) {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("duplicate pattern binding `{name}` in `match` arm"),
+                        span,
+                    ));
+                }
+                bindings.insert(name.clone(), expected_ty.clone());
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::Var(name.clone()),
+                    ty: expected_ty.clone(),
+                    span,
+                })
+            }
+            Pattern::IntLit(v, width) => {
+                let lit_ty = match width {
+                    Some(IntWidth::I32) => Type::Prim(PrimType::I32),
+                    Some(IntWidth::I64) => Type::Prim(PrimType::I64),
+                    None => self.fresh_ty(Constraint::INT),
+                };
+                self.unify(expected_ty, &lit_ty, span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::IntLit(*v),
+                    ty: expected_ty.clone(),
+                    span,
+                })
+            }
+            Pattern::FloatLit(v, width) => {
+                let lit_ty = match width {
+                    Some(FloatWidth::F32) => Type::Prim(PrimType::F32),
+                    Some(FloatWidth::F64) => Type::Prim(PrimType::F64),
+                    None => self.fresh_ty(Constraint::FLOAT),
+                };
+                self.unify(expected_ty, &lit_ty, span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::FloatLit(*v),
+                    ty: expected_ty.clone(),
+                    span,
+                })
+            }
+            Pattern::BoolLit(b) => {
+                self.unify(expected_ty, &Type::Prim(PrimType::Bool), span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::BoolLit(*b),
+                    ty: Type::Prim(PrimType::Bool),
+                    span,
+                })
+            }
+            Pattern::CharLit(c) => {
+                self.unify(expected_ty, &Type::Prim(PrimType::Char), span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::CharLit(*c),
+                    ty: Type::Prim(PrimType::Char),
+                    span,
+                })
+            }
+            Pattern::NilLit => {
+                self.unify(expected_ty, &Type::Prim(PrimType::Unit), span)?;
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::NilLit,
+                    ty: Type::Prim(PrimType::Unit),
+                    span,
+                })
+            }
+            Pattern::Tuple(subpats) => {
+                let elem_tys: Vec<Type> = (0..subpats.len())
+                    .map(|_| self.fresh_ty(Constraint::Any))
+                    .collect();
+                let tup_ty = Type::Tuple(elem_tys.clone());
+                self.unify(expected_ty, &tup_ty, span)?;
+                let mut typed_subs = Vec::with_capacity(subpats.len());
+                for (sp, ety) in subpats.iter().zip(elem_tys.iter()) {
+                    typed_subs.push(self.check_pattern(sp, ety, bindings)?);
+                }
+                Ok(TypedPattern {
+                    kind: TypedPatternKind::Tuple(typed_subs),
+                    ty: tup_ty,
+                    span,
+                })
+            }
+            Pattern::Ctor { name, args } => {
+                let Some((ctor_kind, scheme)) = self.ctors.get(name).cloned() else {
+                    return Err(CompileError::new(
+                        "type",
+                        format!("unknown constructor `{name}` in pattern"),
+                        span,
+                    ));
+                };
+                let (inst_ty, type_args) = self.instantiate(&scheme);
+                let Type::Func(field_tys, ret_ty) = inst_ty else {
+                    unreachable!("constructor scheme must be a function");
+                };
+                if args.len() != field_tys.len() {
+                    return Err(CompileError::new(
+                        "type",
+                        format!(
+                            "constructor `{name}` expects {} field(s), found {}",
+                            field_tys.len(),
+                            args.len()
+                        ),
+                        span,
+                    ));
+                }
+                self.unify(expected_ty, &ret_ty, span)?;
+                let mut typed_args = Vec::with_capacity(args.len());
+                for (arg_pat, fty) in args.iter().zip(field_tys.iter()) {
+                    typed_args.push(self.check_pattern(arg_pat, fty, bindings)?);
+                }
+                let kind = match ctor_kind {
+                    CtorKind::Record { record_name } => TypedPatternKind::Record {
+                        record_name,
+                        type_args,
+                        args: typed_args,
+                    },
+                    CtorKind::Variant {
+                        adt_name,
+                        variant_idx,
+                        ..
+                    } => TypedPatternKind::Variant {
+                        adt_name,
+                        variant_idx,
+                        type_args,
+                        args: typed_args,
+                    },
+                };
+                Ok(TypedPattern {
+                    kind,
+                    ty: *ret_ty,
+                    span,
+                })
+            }
+        }
+    }
+
     fn check_var(
         &mut self,
         name: &str,
@@ -878,6 +1680,30 @@ impl TypeChecker {
                         span,
                     })
                 }
+                EnvEntry::Ctor { kind, scheme } => {
+                    let (ty, type_args) = self.instantiate(scheme);
+                    let expr_kind = match kind {
+                        CtorKind::Record { record_name } => TypedExprKind::RecordCtorRef {
+                            record_name: record_name.clone(),
+                            type_args,
+                        },
+                        CtorKind::Variant {
+                            adt_name,
+                            variant_idx,
+                            variant_name,
+                        } => TypedExprKind::VariantCtorRef {
+                            adt_name: adt_name.clone(),
+                            variant_idx: *variant_idx,
+                            variant_name: variant_name.clone(),
+                            type_args,
+                        },
+                    };
+                    Ok(TypedExpr {
+                        kind: expr_kind,
+                        ty,
+                        span,
+                    })
+                }
             }
         } else if let Some(builtin) = Builtin::from_name(name) {
             let (ty, type_args) = self.instantiate_builtin(builtin);
@@ -894,6 +1720,273 @@ impl TypeChecker {
             ))
         }
     }
+
+    /// Maranget-style pattern-matrix exhaustiveness check.
+    /// Returns `Some(witness_vec)` if a value of `types` is not covered by `matrix`.
+    fn find_missing_pattern(
+        &mut self,
+        types: &[Type],
+        matrix: &[Vec<TypedPattern>],
+    ) -> Option<Vec<String>> {
+        if matrix.is_empty() {
+            return Some(vec!["_".to_string(); types.len()]);
+        }
+        if types.is_empty() {
+            return None;
+        }
+
+        let ty0 = self.resolve_deep(&types[0]);
+        let rest_tys = &types[1..];
+
+        match &ty0 {
+            Type::Prim(PrimType::Unit) => {
+                // Single constructor `nil` (arity 0)
+                let spec: Vec<Vec<TypedPattern>> = matrix
+                    .iter()
+                    .map(|row| row[1..].to_vec())
+                    .collect();
+                self.find_missing_pattern(rest_tys, &spec).map(|mut w| {
+                    w.insert(0, "nil".to_string());
+                    w
+                })
+            }
+            Type::Prim(PrimType::Bool) => {
+                let mut has_true = false;
+                let mut has_false = false;
+                for row in matrix {
+                    match &row[0].kind {
+                        TypedPatternKind::BoolLit(true) => has_true = true,
+                        TypedPatternKind::BoolLit(false) => has_false = true,
+                        _ => {}
+                    }
+                }
+                if has_true && has_false {
+                    for val in [true, false] {
+                        let spec = specialize_bool(matrix, val);
+                        if let Some(mut w) = self.find_missing_pattern(rest_tys, &spec) {
+                            w.insert(0, val.to_string());
+                            return Some(w);
+                        }
+                    }
+                    None
+                } else {
+                    let def = default_matrix(matrix);
+                    self.find_missing_pattern(rest_tys, &def).map(|mut w| {
+                        let missing = if !has_true { "true" } else { "false" };
+                        w.insert(0, missing.to_string());
+                        w
+                    })
+                }
+            }
+            Type::Tuple(elem_tys) => {
+                let arity = elem_tys.len();
+                let spec = specialize_tuple(matrix, arity);
+                let mut next_tys = elem_tys.clone();
+                next_tys.extend_from_slice(rest_tys);
+                self.find_missing_pattern(&next_tys, &spec).map(|w| {
+                    let elem_w = w[..arity].join(" ");
+                    let mut out = vec![format!("(tuple {elem_w})")];
+                    out.extend_from_slice(&w[arity..]);
+                    out
+                })
+            }
+            Type::Named(name, type_args) if self.records.contains_key(name) => {
+                let rec = self.records[name].clone();
+                let mut subst = HashMap::new();
+                for (&tv, arg) in rec.type_params.iter().zip(type_args.iter()) {
+                    subst.insert(tv, arg.clone());
+                }
+                let field_tys: Vec<Type> = rec
+                    .fields
+                    .iter()
+                    .map(|(_, fty)| subst_type(fty, &subst))
+                    .collect();
+                let arity = field_tys.len();
+                let spec = specialize_record(matrix, arity);
+                let mut next_tys = field_tys;
+                next_tys.extend_from_slice(rest_tys);
+                self.find_missing_pattern(&next_tys, &spec).map(|w| {
+                    let witness = if arity == 0 {
+                        format!("({name})")
+                    } else {
+                        format!("({name} {})", w[..arity].join(" "))
+                    };
+                    let mut out = vec![witness];
+                    out.extend_from_slice(&w[arity..]);
+                    out
+                })
+            }
+            Type::Named(name, type_args) if self.adts.contains_key(name) => {
+                let adt = self.adts[name].clone();
+                let mut seen_variants = HashSet::new();
+                for row in matrix {
+                    if let TypedPatternKind::Variant { variant_idx, .. } = &row[0].kind {
+                        seen_variants.insert(*variant_idx);
+                    }
+                }
+                let mut subst = HashMap::new();
+                for (&tv, arg) in adt.type_params.iter().zip(type_args.iter()) {
+                    subst.insert(tv, arg.clone());
+                }
+
+                if seen_variants.len() == adt.variants.len() {
+                    // All variants appear: specialize each variant individually
+                    for (v_idx, v) in adt.variants.iter().enumerate() {
+                        let field_tys: Vec<Type> = v
+                            .fields
+                            .iter()
+                            .map(|fty| subst_type(fty, &subst))
+                            .collect();
+                        let arity = field_tys.len();
+                        let spec = specialize_variant(matrix, v_idx, arity);
+                        let mut next_tys = field_tys;
+                        next_tys.extend_from_slice(rest_tys);
+                        if let Some(w) = self.find_missing_pattern(&next_tys, &spec) {
+                            let witness = if arity == 0 {
+                                format!("({})", v.name)
+                            } else {
+                                format!("({} {})", v.name, w[..arity].join(" "))
+                            };
+                            let mut out = vec![witness];
+                            out.extend_from_slice(&w[arity..]);
+                            return Some(out);
+                        }
+                    }
+                    None
+                } else {
+                    // Some variant does not appear in column 0: check wildcard/var rows only
+                    let def = default_matrix(matrix);
+                    self.find_missing_pattern(rest_tys, &def).map(|mut w| {
+                        let missing = adt
+                            .variants
+                            .iter()
+                            .enumerate()
+                            .find(|(idx, _)| !seen_variants.contains(idx))
+                            .map(|(_, v)| {
+                                if v.fields.is_empty() {
+                                    format!("({})", v.name)
+                                } else {
+                                    let blanks = vec!["_"; v.fields.len()].join(" ");
+                                    format!("({} {blanks})", v.name)
+                                }
+                            })
+                            .unwrap_or_else(|| "_".to_string());
+                        w.insert(0, missing);
+                        w
+                    })
+                }
+            }
+            _ => {
+                // Infinite domain (numbers, char, func, unconstrained var): need wildcard/var
+                let def = default_matrix(matrix);
+                self.find_missing_pattern(rest_tys, &def).map(|mut w| {
+                    w.insert(0, "_".to_string());
+                    w
+                })
+            }
+        }
+    }
+}
+
+fn is_wildcard_like(pat: &TypedPattern) -> bool {
+    matches!(
+        pat.kind,
+        TypedPatternKind::Wildcard | TypedPatternKind::Var(_)
+    )
+}
+
+fn wildcard_pat() -> TypedPattern {
+    TypedPattern {
+        kind: TypedPatternKind::Wildcard,
+        ty: Type::Prim(PrimType::Unit),
+        span: Span::default(),
+    }
+}
+
+fn default_matrix(matrix: &[Vec<TypedPattern>]) -> Vec<Vec<TypedPattern>> {
+    matrix
+        .iter()
+        .filter(|row| is_wildcard_like(&row[0]))
+        .map(|row| row[1..].to_vec())
+        .collect()
+}
+
+fn specialize_bool(matrix: &[Vec<TypedPattern>], val: bool) -> Vec<Vec<TypedPattern>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match &row[0].kind {
+            TypedPatternKind::BoolLit(b) if *b == val => out.push(row[1..].to_vec()),
+            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => out.push(row[1..].to_vec()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_tuple(matrix: &[Vec<TypedPattern>], arity: usize) -> Vec<Vec<TypedPattern>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match &row[0].kind {
+            TypedPatternKind::Tuple(sub) => {
+                let mut r = sub.clone();
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => {
+                let mut r = vec![wildcard_pat(); arity];
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_record(matrix: &[Vec<TypedPattern>], arity: usize) -> Vec<Vec<TypedPattern>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match &row[0].kind {
+            TypedPatternKind::Record { args, .. } => {
+                let mut r = args.clone();
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => {
+                let mut r = vec![wildcard_pat(); arity];
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_variant(
+    matrix: &[Vec<TypedPattern>],
+    target_idx: usize,
+    arity: usize,
+) -> Vec<Vec<TypedPattern>> {
+    let mut out = Vec::new();
+    for row in matrix {
+        match &row[0].kind {
+            TypedPatternKind::Variant {
+                variant_idx, args, ..
+            } if *variant_idx == target_idx => {
+                let mut r = args.clone();
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => {
+                let mut r = vec![wildcard_pat(); arity];
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn subst_type(ty: &Type, subst: &HashMap<TypeVarId, Type>) -> Type {
@@ -903,6 +1996,13 @@ fn subst_type(ty: &Type, subst: &HashMap<TypeVarId, Type>) -> Type {
         Type::Func(params, ret) => Type::Func(
             params.iter().map(|p| subst_type(p, subst)).collect(),
             Box::new(subst_type(ret, subst)),
+        ),
+        Type::Tuple(elems) => {
+            Type::Tuple(elems.iter().map(|e| subst_type(e, subst)).collect())
+        }
+        Type::Named(name, args) => Type::Named(
+            name.clone(),
+            args.iter().map(|a| subst_type(a, subst)).collect(),
         ),
     }
 }
@@ -920,6 +2020,16 @@ fn collect_free_vars(ty: &Type, out: &mut Vec<TypeVarId>) {
                 collect_free_vars(p, out);
             }
             collect_free_vars(ret, out);
+        }
+        Type::Tuple(elems) => {
+            for e in elems {
+                collect_free_vars(e, out);
+            }
+        }
+        Type::Named(_, args) => {
+            for a in args {
+                collect_free_vars(a, out);
+            }
         }
     }
 }
@@ -1003,6 +2113,25 @@ fn compute_sccs(defn_order: &[String], defn_map: &HashMap<String, &Defn>) -> Vec
     tarjan.sccs
 }
 
+fn collect_pattern_binders(pat: &Pattern, bound: &mut HashSet<String>) {
+    match pat {
+        Pattern::Var(name) => {
+            bound.insert(name.clone());
+        }
+        Pattern::Tuple(subs) | Pattern::Ctor { args: subs, .. } => {
+            for p in subs {
+                collect_pattern_binders(&p.node, bound);
+            }
+        }
+        Pattern::Wildcard
+        | Pattern::IntLit(_, _)
+        | Pattern::FloatLit(_, _)
+        | Pattern::BoolLit(_)
+        | Pattern::CharLit(_)
+        | Pattern::NilLit => {}
+    }
+}
+
 fn collect_expr_refs(
     expr: &Expr,
     bound: &mut HashSet<String>,
@@ -1018,6 +2147,24 @@ fn collect_expr_refs(
         Expr::Var(name) => {
             if !bound.contains(name) && defn_map.contains_key(name) && !out.contains(name) {
                 out.push(name.clone());
+            }
+        }
+        Expr::Tuple(elems) => {
+            for e in elems {
+                collect_expr_refs(&e.node, bound, defn_map, out);
+            }
+        }
+        Expr::FieldGet { target, .. } => {
+            collect_expr_refs(&target.node, bound, defn_map, out);
+        }
+        Expr::Match { scrutinee, arms } => {
+            collect_expr_refs(&scrutinee.node, bound, defn_map, out);
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                collect_pattern_binders(&arm.pattern.node, &mut arm_bound);
+                for e in &arm.body {
+                    collect_expr_refs(&e.node, &mut arm_bound, defn_map, out);
+                }
             }
         }
         Expr::Let { bindings, body } => {
