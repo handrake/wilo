@@ -338,6 +338,50 @@ mod tests {
     }
 
     #[test]
+    fn float_literal_format_and_read_roundtrip() {
+        let cases = [
+            "0.0000001",
+            "1e-7",
+            "-2.5E-4",
+            "1e20",
+            "100000000000000000000.0",
+            "0.0000001f32",
+            "1e20f64",
+            "0.0",
+            "-0.0",
+            "1.0",
+            "42.5",
+        ];
+        for src in cases {
+            let forms = read(src).unwrap_or_else(|e| panic!("read `{src}` failed: {}", e.message));
+            assert_eq!(forms.len(), 1);
+            let SExprKind::Float(orig_val, orig_width) = forms[0].kind else {
+                panic!("expected Float for `{src}`, got {:?}", forms[0].kind);
+            };
+            let printed = format_sexpr(&forms[0]);
+            let reparsed = read(&printed).unwrap_or_else(|e| {
+                panic!("reread `{printed}` (from `{src}`) failed: {}", e.message)
+            });
+            assert_eq!(reparsed.len(), 1);
+            let SExprKind::Float(new_val, new_width) = reparsed[0].kind else {
+                panic!(
+                    "expected Float after roundtrip of `{src}` -> `{printed}`, got {:?}",
+                    reparsed[0].kind
+                );
+            };
+            assert_eq!(
+                orig_val.to_bits(),
+                new_val.to_bits(),
+                "value mismatch for `{src}` -> `{printed}`"
+            );
+            assert_eq!(
+                orig_width, new_width,
+                "width mismatch for `{src}` -> `{printed}`"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unbalanced_delimiters_and_dangling_caret() {
         for (src, substr) in [
             ("(a b", "expected `)`"),
