@@ -59,3 +59,9 @@ Create a `.wilo` file under `bench/tests/`, `bench/gc/`, or `bench/micro_tests/`
     (fn []
       (assert (= (+ 2 2) 4)))))
 ```
+
+## Acknowledgments & License
+
+The benchmark harness (`bench/bench.py`, `bench/bench_support.wilo` delimited output format, outlier trimming, and directory layout) and several workloads (`ack`, `binary_trees`, `fixpoint_fact`, `queen`, `tictactoe`, `tree_pruning`) are inspired by the [Luau](https://github.com/luau-lang/luau) benchmark suite (`bench/`, MIT License) and [The Computer Language Benchmarks Game](https://benchmarksgame-team.pages.debian.net/benchmarksgame/).
+
+Licensed under the [MIT License](../LICENSE).
