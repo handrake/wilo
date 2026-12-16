@@ -1,0 +1,68 @@
+;; Minimax Tic-Tac-Toe game tree search on a 9-cell immutable array board
+;; Mirrors Luau's bench/tests/tictactoe.lua (cells: 0 = empty, 1 = X, -1 = O).
+
+(defn line-winner [^i64 a ^i64 b ^i64 c] -> i64
+  (if (and (!= a 0) (= a b) (= b c)) a 0))
+
+(defn board-winner [^(array i64) b] -> i64
+  (let [c0 (array-get b 0)
+        c1 (array-get b 1)
+        c2 (array-get b 2)
+        c3 (array-get b 3)
+        c4 (array-get b 4)
+        c5 (array-get b 5)
+        c6 (array-get b 6)
+        c7 (array-get b 7)
+        c8 (array-get b 8)
+        w0 (line-winner c0 c1 c2)]
+    (if (!= w0 0) w0
+      (let [w1 (line-winner c3 c4 c5)]
+        (if (!= w1 0) w1
+          (let [w2 (line-winner c6 c7 c8)]
+            (if (!= w2 0) w2
+              (let [w3 (line-winner c0 c3 c6)]
+                (if (!= w3 0) w3
+                  (let [w4 (line-winner c1 c4 c7)]
+                    (if (!= w4 0) w4
+                      (let [w5 (line-winner c2 c5 c8)]
+                        (if (!= w5 0) w5
+                          (let [w6 (line-winner c0 c4 c8)]
+                            (if (!= w6 0) w6
+                              (line-winner c2 c4 c6))))))))))))))))
+
+;; Alpha-beta minimax returning optimal score for `player` (1 or -1)
+(defn minimax [^(array i64) board ^i64 player ^i64 depth ^i64 alpha ^i64 beta] -> i64
+  (let [w (board-winner board)]
+    (if (!= w 0)
+      (* w player)
+      (if (= depth 9)
+        0
+        (letrec [search (fn [^i64 i ^i64 best ^i64 a] -> i64
+                          (if (= i 9)
+                            best
+                            (if (!= (array-get board i) 0)
+                              (search (+ i 1) best a)
+                              (let [next-board (array-set board i player)
+                                    score (- (minimax next-board (- player) (+ depth 1) (- beta) (- a)))
+                                    new-best (if (> score best) score best)
+                                    new-a (if (> new-best a) new-best a)]
+                                (if (>= new-a beta)
+                                  new-best
+                                  (search (+ i 1) new-best new-a))))))]
+          (search 0 (- 2) alpha))))))
+
+(defn main []
+  (bench-run "tests/tictactoe"
+    (fn []
+      (let [empty (array-make 9 0)]
+        (letrec [repeat (fn [^i64 k] -> unit
+                          (if (= k 0)
+                            nil
+                            (do
+                              ;; Optimal play from empty board is a draw (0)
+                              (assert (= (minimax empty 1 0 (- 2) 2) 0))
+                              ;; Corner X vs non-center O is a forced win for X (+1)
+                              (let [forced (array-set (array-set empty 0 1) 1 (- 1))]
+                                (assert (= (minimax forced 1 2 (- 2) 2) 1)))
+                              (repeat (- k 1)))))]
+          (repeat 5))))))

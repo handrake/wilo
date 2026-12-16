@@ -1,0 +1,22 @@
+;; Microbenchmark: WasmGC closure allocation + unboxed capture reads + `call_ref`
+
+(defn make-poly [^i64 a ^i64 b ^i64 c ^i64 d] -> (fn [i64] i64)
+  (fn [^i64 x] -> i64
+    (+ (* (+ (* (+ (* a x) b) x) c) x) d)))
+
+(defn eval-twice [^(fn [i64] i64) f ^i64 x] -> i64
+  (+ (f x) (f (+ x 1))))
+
+(defn main []
+  (bench-run "micro/closure_capture"
+    (fn []
+      (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                      (if (= i 0)
+                        acc
+                        (let [f (make-poly 1 2 3 i)]
+                          (loop (- i 1) (+ acc (eval-twice f 2))))))]
+        ;; For x=2: (1*8 + 2*4 + 3*2 + i) = 22 + i
+        ;; For x=3: (1*27 + 2*9 + 3*3 + i) = 54 + i
+        ;; Per iter: 76 + 2*i; summed for i = 1..100000:
+        ;;   76 * 100000 + 2 * (100000 * 100001 / 2) = 7600000 + 10000100000 = 10007700000
+        (assert (= (loop 100000 0) 10007700000))))))

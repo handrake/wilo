@@ -1,0 +1,24 @@
+;; Microbenchmark: immutable array-init, O(1) array-get dot product, slice, and concat
+
+(defn dot-f64 [^(array f64) a ^(array f64) b] -> f64
+  (let [n (array-len a)]
+    (letrec [loop (fn [^i64 i ^f64 acc] -> f64
+                    (if (= i n)
+                      acc
+                      (loop (+ i 1) (+ acc (* (array-get a i) (array-get b i))))))]
+      (loop 0 0.0))))
+
+(defn main []
+  (bench-run "micro/array_ops"
+    (fn []
+      (let [a (array-init 2000 (fn [^i64 i] -> f64 (if (= (% i 2) 0) 1.5 0.5)))
+            b (array-make 2000 2.0)
+            half1 (array-slice a 0 1000)
+            half2 (array-slice a 1000 2000)
+            rejoined (array-concat half1 half2)]
+        (letrec [loop (fn [^i64 k ^f64 total] -> f64
+                        (if (= k 0)
+                          total
+                          (loop (- k 1) (+ total (dot-f64 rejoined b)))))]
+          ;; Each dot product: 1000*(1.5*2.0) + 1000*(0.5*2.0) = 3000 + 1000 = 4000.0
+          (assert (= (loop 200 0.0) 800000.0)))))))

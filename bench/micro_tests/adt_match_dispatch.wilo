@@ -1,0 +1,40 @@
+;; Microbenchmark: WasmGC ADT `match` (`br_on_cast`) dispatch across 6 variants
+
+(deftype Expr
+  (Lit i64)
+  (Neg Expr)
+  (Add Expr Expr)
+  (Sub Expr Expr)
+  (Mul Expr Expr)
+  (IfZero Expr Expr Expr))
+
+(defn eval-expr [^Expr e] -> i64
+  (match e
+    [(Lit n) n]
+    [(Neg x) (- (eval-expr x))]
+    [(Add a b) (+ (eval-expr a) (eval-expr b))]
+    [(Sub a b) (- (eval-expr a) (eval-expr b))]
+    [(Mul a b) (* (eval-expr a) (eval-expr b))]
+    [(IfZero c t f)
+     (if (= (eval-expr c) 0)
+       (eval-expr t)
+       (eval-expr f))]))
+
+(defn build-expr [^i64 depth] -> Expr
+  (if (= depth 0)
+    (Lit 2)
+    (let [sub (build-expr (- depth 1))]
+      (IfZero (Sub (Lit 1) (Lit 1))
+        (Add (Mul (Lit 3) sub) (Neg (Lit 1)))
+        (Lit 0)))))
+
+(defn main []
+  (bench-run "micro/adt_match_dispatch"
+    (fn []
+      (let [expr (build-expr 8)]
+        (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                        (if (= i 0)
+                          acc
+                          (loop (- i 1) (+ acc (eval-expr expr)))))]
+          ;; Recurrence: v(0)=2, v(d)=3*v(d-1)-1 => v(8) = 9842
+          (assert (= (loop 50000 0) (* 50000 9842))))))))

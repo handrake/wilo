@@ -1,0 +1,44 @@
+;; WasmGC generational / tree-pruning stress benchmark
+;; Inspired by Luau's bench/gc/test_GC_Tree_Pruning_*.lua:
+;; maintains a long-lived spine of trees while repeatedly allocating and
+;; replacing subtrees to stress WasmGC allocation and collection throughput.
+
+(deftype Node
+  (Empty)
+  (Branch i64 Node Node))
+
+(defn build-tree [^i64 depth ^i64 seed] -> Node
+  (if (= depth 0)
+    (Empty)
+    (Branch seed
+      (build-tree (- depth 1) (+ (* seed 2) 1))
+      (build-tree (- depth 1) (+ (* seed 2) 2)))))
+
+(defn prune-depth [^Node t ^i64 keep] -> Node
+  (if (= keep 0)
+    (Empty)
+    (match t
+      [(Empty) (Empty)]
+      [(Branch v l r) (Branch v (prune-depth l (- keep 1)) (prune-depth r (- keep 1)))])))
+
+(defn count-nodes [^Node t] -> i64
+  (match t
+    [(Empty) 0]
+    [(Branch _ l r) (+ 1 (+ (count-nodes l) (count-nodes r)))]))
+
+(defn main []
+  (bench-run "gc/tree_pruning"
+    (fn []
+      ;; Long-lived array of retained pruned trees (32 slots)
+      (let [retained (array-init 32 (fn [^i64 i] -> Node (build-tree 9 i)))]
+        (letrec [rounds (fn [^i64 r ^(array Node) pool ^i64 total-pruned] -> i64
+                          (if (= r 0)
+                            total-pruned
+                            (let [fresh (build-tree 11 r)
+                                  pruned (prune-depth fresh 7)
+                                  slot (% r 32)
+                                  next-pool (array-set pool slot pruned)]
+                              (rounds (- r 1) next-pool (+ total-pruned (count-nodes pruned))))))]
+          (let [res (rounds 200 retained 0)]
+            ;; Each depth-7 full binary tree has 2^7 - 1 = 127 nodes
+            (assert (= res (* 200 127)))))))))

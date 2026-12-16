@@ -1,0 +1,52 @@
+;; Computer Language Benchmarks Game: Binary Trees (WasmGC allocation benchmark)
+;; Mirrors Luau's bench/tests/shootout/binary-trees.lua.
+
+(deftype Tree
+  (Leaf i64)
+  (Node i64 Tree Tree))
+
+(defn bottom-up-tree [^i64 item ^i64 depth] -> Tree
+  (if (> depth 0)
+    (let [i (+ item item)
+          d (- depth 1)]
+      (Node item (bottom-up-tree (- i 1) d) (bottom-up-tree i d)))
+    (Leaf item)))
+
+(defn item-check [^Tree t] -> i64
+  (match t
+    [(Leaf item) item]
+    [(Node item left right) (+ item (- (item-check left) (item-check right)))]))
+
+(defn pow2 [^i64 n] -> i64
+  (letrec [go (fn [^i64 k ^i64 acc] -> i64
+                (if (= k 0)
+                  acc
+                  (go (- k 1) (* acc 2))))]
+    (go n 1)))
+
+(defn run-binary-trees [^i64 n] -> unit
+  (let [min-depth 4
+        max-depth (if (< (+ min-depth 2) n) n (+ min-depth 2))
+        stretch-depth (+ max-depth 1)
+        stretch-check (item-check (bottom-up-tree 0 stretch-depth))]
+    (assert (= stretch-check (- 1)))
+    (let [long-lived (bottom-up-tree 0 max-depth)]
+      (letrec [depth-loop (fn [^i64 depth] -> unit
+                            (if (<= depth max-depth)
+                              (let [iterations (pow2 (+ (- max-depth depth) min-depth))]
+                                (letrec [iter-loop (fn [^i64 i ^i64 check] -> i64
+                                                     (if (> i iterations)
+                                                       check
+                                                       (let [c1 (item-check (bottom-up-tree i depth))
+                                                             c2 (item-check (bottom-up-tree (- i) depth))]
+                                                         (iter-loop (+ i 1) (+ check (+ c1 c2))))))]
+                                  (let [check (iter-loop 1 0)]
+                                    (assert (= check (* (- 2) iterations)))
+                                    (depth-loop (+ depth 2)))))
+                              nil))]
+        (depth-loop min-depth))
+      (assert (= (item-check long-lived) (- 1))))))
+
+(defn main []
+  (bench-run "tests/binary_trees"
+    (fn [] (run-binary-trees 12))))

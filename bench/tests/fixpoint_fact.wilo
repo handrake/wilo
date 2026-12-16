@@ -1,0 +1,30 @@
+;; Higher-order fixed-point combinator benchmark (iso-recursive Y combinator)
+;; Mirrors Luau's bench/tests/shootout/fixpoint-fact.lua.
+
+(deftype Rec [a]
+  (Roll (fn [(Rec a)] a)))
+
+(defn unroll [r]
+  (match r
+    [(Roll f) f]))
+
+(defn fix [f]
+  (let [self (Roll (fn [x]
+                     (f (fn [v] (((unroll x) x) v)))))]
+    ((unroll self) self)))
+
+(defn main []
+  (bench-run "tests/fixpoint_fact"
+    (fn []
+      (let [fact (fix (fn [rec]
+                        (fn [^i64 n] -> i64
+                          (if (<= n 1)
+                            1
+                            (* n (rec (- n 1)))))))]
+        (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                        (if (= i 0)
+                          acc
+                          (let [v (fact 15)]
+                            (assert (= v 1307674368000))
+                            (loop (- i 1) (+ acc v)))))]
+          (assert (= (loop 20000 0) (* 20000 1307674368000))))))))

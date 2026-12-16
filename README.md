@@ -106,6 +106,7 @@ Source (.wilo)
 - [`src/`](src/) — Compiler library (`lib.rs`) and CLI (`main.rs`)
 - [`docs/rfcs/`](docs/rfcs/) — Language and compiler architecture RFCs
 - [`examples/`](examples/) — Runnable `.wilo` example programs
+- [`bench/`](bench/) — WasmGC benchmark suite and Python runner (`bench/bench.py`)
 - [`tests/`](tests/) — End-to-end compiler, diagnostic, and `wasmtime` execution tests
 - [`AGENTS.md`](AGENTS.md) — Architectural invariants and contributor/agent guidelines
 
@@ -121,3 +122,9 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
+
+## License & Acknowledgments
+
+Wilo is licensed under the [MIT License](LICENSE).
+
+The benchmark suite architecture, runner design (`bench/bench.py`), delimited in-guest reporting protocol (`bench/bench_support.wilo`), and several benchmark workloads under [`bench/`](bench/) are inspired by the [Luau](https://github.com/luau-lang/luau) programming language project (MIT License).
