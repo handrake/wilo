@@ -261,7 +261,7 @@ fn classify_atom(slice: &str, span: Span) -> Result<Token, CompileError> {
         return Ok(Token::Ident(slice.to_string()));
     }
 
-    // Float with suffix or decimal point
+    // Float with suffix, decimal point, or exponent
     if let Some(num) = slice.strip_suffix("f32") {
         let val = parse_float(num, span)?;
         return Ok(Token::Float(val, Some(FloatWidth::F32)));
@@ -279,7 +279,7 @@ fn classify_atom(slice: &str, span: Span) -> Result<Token, CompileError> {
         return Ok(Token::Int(val, Some(IntWidth::I64)));
     }
 
-    if slice.contains('.') {
+    if slice.contains('.') || slice.contains('e') || slice.contains('E') {
         let val = parse_float(slice, span)?;
         Ok(Token::Float(val, None))
     } else {
@@ -330,6 +330,18 @@ mod tests {
                 Token::Float(2.0, Some(FloatWidth::F64)),
                 Token::Float(1.0, Some(FloatWidth::F32)),
                 Token::Float(0.0, Some(FloatWidth::F64)),
+            ]
+        );
+        assert_eq!(
+            kinds("1e-7 1e7 1e+7 -2.5E-4 1E20 1e-7f32 1e20f64"),
+            vec![
+                Token::Float(1e-7, None),
+                Token::Float(1e7, None),
+                Token::Float(1e7, None),
+                Token::Float(-2.5e-4, None),
+                Token::Float(1e20, None),
+                Token::Float(1e-7, Some(FloatWidth::F32)),
+                Token::Float(1e20, Some(FloatWidth::F64)),
             ]
         );
     }
@@ -399,6 +411,20 @@ mod tests {
         let err = tokenize("1.2.3").unwrap_err();
         assert_eq!(err.stage, "lex");
         assert!(err.message.contains("invalid float"));
+
+        for bad_float in ["1e", "1e-", "1e+", "1eabc", "1e1.5", "1e2e3"] {
+            let err = tokenize(bad_float).unwrap_err();
+            assert_eq!(err.stage, "lex", "src: {bad_float}");
+            assert!(
+                err.message.contains("invalid float"),
+                "src: {bad_float}, got: {}",
+                err.message
+            );
+        }
+
+        let err = tokenize("1e1i64").unwrap_err();
+        assert_eq!(err.stage, "lex");
+        assert!(err.message.contains("invalid integer"));
     }
 
     #[test]

@@ -22,6 +22,40 @@ fn rfc4_end_to_end_macros_example_and_expand_roundtrip() {
 }
 
 #[test]
+fn expand_roundtrip_preserves_scientific_notation_floats() {
+    let src = r#"
+        (defn main []
+          (let [x 0.0000001
+                y 1e-7
+                big 1e20
+                neg -2.5E-4
+                small32 0.0000001f32
+                big64 1e20f64]
+            (assert (= x x))
+            (assert (= x y))
+            (assert (> big 1e19))
+            (assert (< neg 0.0))
+            (assert (= small32 1e-7f32))
+            (assert (= big64 100000000000000000000.0f64))
+            (println "SCI_OK")))
+    "#;
+    let wat = compile_to_wat(src).expect("compile scientific float source");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "SCI_OK\n");
+    }
+
+    let expanded = expand_to_source(src).expect("expand scientific float source");
+    assert!(
+        expanded.contains("1e-7"),
+        "expected scientific notation output in:\n{expanded}"
+    );
+    let wat2 = compile_to_wat(&expanded).expect("recompile expanded scientific float source");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat2) {
+        assert_eq!(stdout, "SCI_OK\n");
+    }
+}
+
+#[test]
 fn macros_control_flow_threading_when_let_and_single_eval() {
     let src = r#"
         (deftype Option [a]
