@@ -1,0 +1,7 @@
+[package]
+name = "wilo"
+version = "0.1.0"
+edition = "2024"
+description = "A statically typed, Lisp-like language compiled to WasmGC WAT"
+
+[dependencies]

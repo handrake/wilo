@@ -1,0 +1,18 @@
+; RFC-1 Milestone 1 example: polymorphism, unboxed closures, tail calls, and WASI I/O
+
+(defn apply-twice [f x]
+  (f (f x)))
+
+(defn print-stars [n]
+  (if (> n 0)
+    (do
+      (print-char \*)
+      (print-stars (- n 1)))
+    nil))
+
+(defn main []
+  (let [offset 2
+        add-offset (fn [x] (+ x offset))
+        count (apply-twice add-offset 1)]
+    (print-stars count)
+    (print-char \newline)))
