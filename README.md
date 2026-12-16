@@ -1,0 +1,123 @@
+# The Wilo Programming Language
+
+This is the main source code repository for [Wilo](https://github.com/handrake/wilo). It contains the compiler, design RFCs, examples, and test suite.
+
+Wilo is a statically typed, purely immutable, Clojure-style functional programming language written in zero-dependency Rust that compiles directly to standalone **WebAssembly Text Format (`.wat`)** targeting **WasmGC** and **`tail-call`**.
+
+## Why Wilo?
+
+- **Statically typed, Lisp syntax:** Constrained Rank-1 Hindley-Milner type inference (`Num`, `Int`, `Float`, `Ord`, `Eq`) with optional `^Type` / `-> Type` annotations and exhaustive pattern matching.
+- **Zero boxing on WasmGC:** Polymorphism is compiled via full monomorphization from `main`. Closures, tuples, records, and recursive ADTs live unboxed on the WasmGC heap (`rec`, `sub`, `struct`, `br_on_cast`) with zero-sized `unit` (`nil`) elided and proper tail calls (`return_call` / `return_call_ref`).
+- **Small, self-contained compiler:** Implemented in `std`-only Rust with no third-party crates, no LLVM, and no heavy SSA IR—emitting human-readable `.wat` directly.
+
+## Quick Start
+
+Here is a small Wilo program ([`examples/list.wilo`](examples/list.wilo)) using generic recursive ADTs, records, tuples, closures, and tail-recursive pattern matching:
+
+```clojure
+(deftype List [a]
+  (Nil)
+  (Cons a (List a)))
+
+(defrecord Pair [a b] [^a first ^b second])
+
+(defn sum-acc [xs acc]
+  (match xs
+    [(Nil) acc]
+    [(Cons h t) (sum-acc t (+ acc h))]))
+
+(defn map-list [f xs]
+  (match xs
+    [(Nil) (Nil)]
+    [(Cons h t) (Cons (f h) (map-list f t))]))
+
+(defn main []
+  (let [xs (Cons 1 (Cons 2 (Cons 3 (Nil))))
+        ys (map-list (fn [x] (* x 10)) xs)
+        p (Pair (sum-acc ys 0) (tuple \O \K))]
+    (if (= (get p first) 60)
+      (do
+        (print-char (get (get p second) 0))
+        (print-char (get (get p second) 1))
+        (print-char \newline))
+      nil)))
+```
+
+Compile and run it directly via `wasmtime`:
+
+```sh
+cargo run -- run examples/list.wilo
+```
+
+Or emit standalone `.wat` and inspect/run it manually:
+
+```sh
+cargo run -- build examples/hello.wilo -o hello.wat
+wasmtime run -W gc=y,function-references=y,tail-call=y hello.wat
+```
+
+## Building from Source
+
+### Dependencies
+
+Make sure you have installed:
+
+- [Rust](https://www.rust-lang.org/tools/install) (`rustc` and `cargo`; the compiler itself has zero external crate dependencies)
+- [`wasmtime`](https://wasmtime.dev/) (optional for compilation; required for `wilo run` and end-to-end runtime tests, e.g. `brew install wasmtime`)
+
+### Building and Testing
+
+1. Clone the repository:
+
+   ```sh
+   git clone https://github.com/handrake/wilo.git
+   cd wilo
+   ```
+
+2. Build the compiler:
+
+   ```sh
+   cargo build
+   ```
+
+3. Run the test suite:
+
+   ```sh
+   cargo test
+   ```
+
+   When `wasmtime` is available on `PATH`, `cargo test` automatically validates and executes every generated `.wat` fixture with `-W gc=y,function-references=y,tail-call=y`.
+
+## Compiler Architecture
+
+Wilo compiles source files through a direct, lightweight pipeline:
+
+```text
+Source (.wilo)
+  -> src/lexer.rs      Tokenization with source spans
+  -> src/parser.rs     Clojure-style S-expression AST parser
+  -> src/typecheck.rs  Constrained Rank-1 HM inference, SCCs, match exhaustiveness
+  -> src/lower.rs      Monomorphization, recursive GC type interning, closure lifting
+  -> src/emit_wat.rs   Direct WasmGC + tail-call WAT emission with WASI Preview 1 shim
+```
+
+### Repository Layout
+
+- [`src/`](src/) — Compiler library (`lib.rs`) and CLI (`main.rs`)
+- [`docs/rfcs/`](docs/rfcs/) — Language and compiler architecture RFCs
+- [`examples/`](examples/) — Runnable `.wilo` example programs
+- [`tests/`](tests/) — End-to-end compiler, diagnostic, and `wasmtime` execution tests
+- [`AGENTS.md`](AGENTS.md) — Architectural invariants and contributor/agent guidelines
+
+## RFCs & Roadmap
+
+Major language and compiler changes are specified in `docs/rfcs/` prior to implementation:
+
+- [RFC-1: Core Language & WasmGC Compiler Architecture](docs/rfcs/rfc-1.md) — Implemented
+- [RFC-2: Compound Data (Tuples, Records, ADTs) & Pattern Matching](docs/rfcs/rfc-2.md) — Implemented
+- **RFC-3 (Planned):** Local recursion (`letrec`), UTF-8 strings (`(array i8)`), and immutable arrays/vectors
+- **RFC-4 (Planned):** Compile-time macro expansion
+
+## Contributing
+
+See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
