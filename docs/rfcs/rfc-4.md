@@ -1,6 +1,6 @@
 # RFC-4: Compile-Time Hygienic Macro Expansion (`defmacro`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-17
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`)
 - **Target:** Pre-parse S-expression expansion pass (`src/sexpr.rs`, `src/macro_expand.rs`) feeding Wilo's existing AST parser, HM typechecker, monomorphizer, and WasmGC WAT emitter

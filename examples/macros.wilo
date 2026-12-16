@@ -1,0 +1,36 @@
+(defmacro when [cond body ...]
+  (if cond
+    (do body ...)
+    nil))
+
+(defmacro cond
+  :literals [else]
+  ([] nil)
+  ([else expr] expr)
+  ([test expr rest ...]
+   (if test expr (cond rest ...))))
+
+(defmacro ->
+  ([x] x)
+  ([x (f args ...) more ...] (-> (f x args ...) more ...))
+  ([x f more ...] (-> (f x) more ...)))
+
+(defmacro assert-eq [actual expected]
+  (let [tmp actual]
+    (assert (= tmp expected))))
+
+(defn double [^i64 x] -> i64 (* x 2))
+(defn add [^i64 x ^i64 y] -> i64 (+ x y))
+
+(defn classify [^i64 n] -> str
+  (cond
+    (< n 0) "neg"
+    (= n 0) "zero"
+    else "pos"))
+
+(defn main []
+  (let [tmp 25
+        v (-> 10 double (add 5))]
+    (assert-eq v tmp)
+    (when (= (classify v) "pos")
+      (println "MACRO_OK"))))

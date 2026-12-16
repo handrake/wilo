@@ -77,6 +77,16 @@ fn main() {
                 }
             }
         }
+        "expand" => {
+            let inputs: Vec<String> = args[1..].to_vec();
+            if inputs.is_empty() {
+                eprintln!("error: `wilo expand` requires at least one input file");
+                print_usage();
+                process::exit(1);
+            }
+            let expanded = expand_files(&inputs);
+            print!("{expanded}");
+        }
         "-h" | "--help" | "help" => {
             print_usage();
         }
@@ -88,7 +98,7 @@ fn main() {
     }
 }
 
-fn compile_files(paths: &[String]) -> String {
+fn load_files(paths: &[String]) -> Vec<(String, String)> {
     let mut loaded: Vec<(String, String)> = Vec::with_capacity(paths.len());
     for path in paths {
         let source = match fs::read_to_string(path) {
@@ -100,6 +110,11 @@ fn compile_files(paths: &[String]) -> String {
         };
         loaded.push((path.clone(), source));
     }
+    loaded
+}
+
+fn compile_files(paths: &[String]) -> String {
+    let loaded = load_files(paths);
     let refs: Vec<(&str, &str)> = loaded
         .iter()
         .map(|(p, s)| (p.as_str(), s.as_str()))
@@ -113,11 +128,27 @@ fn compile_files(paths: &[String]) -> String {
     }
 }
 
+fn expand_files(paths: &[String]) -> String {
+    let loaded = load_files(paths);
+    let refs: Vec<(&str, &str)> = loaded
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    match wilo::expand_sources_to_source(&refs) {
+        Ok(src) => src,
+        Err(err) => {
+            eprintln!("{}", err.format());
+            process::exit(1);
+        }
+    }
+}
+
 fn print_usage() {
     eprintln!(
         "wilo — statically typed Lisp-to-WasmGC compiler\n\n\
          USAGE:\n\
          \x20 wilo build <file.wilo>... [-o <out.wat>]   Compile one or more files to WAT (stdout if -o omitted)\n\
-         \x20 wilo run <file.wilo>...                    Compile and execute via wasmtime"
+         \x20 wilo run <file.wilo>...                    Compile and execute via wasmtime\n\
+         \x20 wilo expand <file.wilo>...                 Expand macros and print Wilo source"
     );
 }

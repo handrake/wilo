@@ -2,15 +2,23 @@ use crate::ast::{
     AdtDef, Defn, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType,
     Program, RecordDef, RecordField, TypeExpr, VariantDef,
 };
-use crate::lexer::{Token, tokenize};
+use crate::lexer::Token;
+use crate::macro_expand;
+use crate::sexpr::{self, SExpr};
 use crate::span::{CompileError, Span, Spanned};
 
 pub fn parse(source: &str) -> Result<Program, CompileError> {
-    let tokens = tokenize(source)?;
+    let forms = sexpr::read(source)?;
+    let expanded = macro_expand::expand(&forms)?;
+    parse_sexprs(&expanded, source.len())
+}
+
+pub fn parse_sexprs(forms: &[SExpr], source_len: usize) -> Result<Program, CompileError> {
+    let tokens = sexpr::flatten_to_tokens(forms);
     let mut parser = Parser {
         tokens,
         pos: 0,
-        source_len: source.len(),
+        source_len,
     };
     parser.parse_program()
 }

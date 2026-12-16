@@ -58,6 +58,9 @@ jobs:
           test "$out_list" = "OK"
           out_seq="$(cargo run --quiet -- run examples/sequences.wilo)"
           test "$out_seq" = "OK"
+          out_macros="$(cargo run --quiet -- run examples/macros.wilo)"
+          test "$out_macros" = "MACRO_OK"
+          cargo run --quiet -- expand examples/macros.wilo > /dev/null
 
       - name: Smoke-test benchmark suite
         run: python3 bench/bench.py --smoke --wilo target/debug/wilo
