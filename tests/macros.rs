@@ -131,6 +131,61 @@ fn macro_hygiene_across_let_letrec_fn_and_match() {
 }
 
 #[test]
+fn macro_hygiene_avoids_mangled_name_collisions() {
+    let src = r#"
+        (deftype Box [a]
+          (MkBox a))
+
+        (defmacro keep [x]
+          (let [tmp 20] x))
+
+        (defmacro unbox-plus [bx extra]
+          (match bx
+            [(MkBox v) (+ v extra)]))
+
+        (defmacro const-fn [val]
+          (fn [x] val))
+
+        (defmacro run-once [body]
+          (letrec [loop (fn [^i64 n] -> i64
+                          (if (= n 0) body (loop (- n 1))))]
+            (loop 1)))
+
+        (defn main []
+          ;; Exact collision with first hygienic candidate `tmp__m1` (and `tmp__m2`)
+          (let [tmp__m1 10
+                tmp__m2 99]
+            (if (= (keep tmp__m1) 10)
+              (println "10")
+              (println "20"))
+            (assert (= (keep tmp__m2) 99)))
+
+          ;; Pattern-binder, lambda-param, and letrec-binder collisions
+          (let [v__m1 100
+                v__m2 200
+                v__m3 300
+                x__m4 42
+                loop__m5 7]
+            (assert (= (unbox-plus (MkBox 5) v__m1) 105))
+            (assert (= (unbox-plus (MkBox 5) v__m2) 205))
+            (assert (= (unbox-plus (MkBox 5) v__m3) 305))
+            (assert (= ((const-fn x__m4) 0) 42))
+            (assert (= (run-once loop__m5) 7))))
+    "#;
+    let wat = compile_to_wat(src).expect("compile collision-free hygiene");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "10\n");
+    }
+
+    // Expanded source must also recompile and produce identical output
+    let expanded = expand_to_source(src).expect("expand collision-free hygiene");
+    let wat2 = compile_to_wat(&expanded).expect("recompile expanded source");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat2) {
+        assert_eq!(stdout, "10\n");
+    }
+}
+
+#[test]
 fn macro_local_shadowing_respects_lexical_scope() {
     let src = r#"
         (defmacro when [c body ...]
