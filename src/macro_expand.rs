@@ -33,7 +33,7 @@ const RESERVED_MACRO_NAMES: &[&str] = &[
 ];
 
 pub fn expand(forms: &[SExpr]) -> Result<Vec<SExpr>, CompileError> {
-    let mut expander = Expander::new();
+    let mut expander = Expander::new(forms);
     let remaining = expander.collect_macros(forms)?;
     let mut out = Vec::new();
     for form in remaining {
@@ -99,14 +99,20 @@ struct Expander {
     macros: HashMap<String, MacroDef>,
     next_mark: u32,
     next_hygiene_id: u32,
+    used_idents: HashSet<String>,
 }
 
 impl Expander {
-    fn new() -> Self {
+    fn new(forms: &[SExpr]) -> Self {
+        let mut used_idents = HashSet::new();
+        for form in forms {
+            collect_all_idents(form, &mut used_idents);
+        }
         Self {
             macros: HashMap::new(),
             next_mark: 1,
             next_hygiene_id: 1,
+            used_idents,
         }
     }
 
@@ -120,6 +126,16 @@ impl Expander {
         let id = self.next_hygiene_id;
         self.next_hygiene_id += 1;
         id
+    }
+
+    fn fresh_hygienic_name(&mut self, orig: &str) -> String {
+        loop {
+            let id = self.fresh_hygiene_id();
+            let candidate = format!("{orig}__m{id}");
+            if self.used_idents.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
     }
 
     fn collect_macros(&mut self, forms: &[SExpr]) -> Result<Vec<SExpr>, CompileError> {
@@ -843,8 +859,7 @@ impl Expander {
             && name != "_"
         {
             let orig = name.clone();
-            let id = self.fresh_hygiene_id();
-            let renamed = format!("{orig}__m{id}");
+            let renamed = self.fresh_hygienic_name(&orig);
             *name = renamed.clone();
             renames.insert(orig, renamed);
         }
@@ -878,8 +893,7 @@ impl Expander {
             SExprKind::Ident(name) => {
                 if pat.mark == mark && !matches!(name.as_str(), "_" | "true" | "false" | "nil") {
                     let orig = name.clone();
-                    let id = self.fresh_hygiene_id();
-                    let renamed = format!("{orig}__m{id}");
+                    let renamed = self.fresh_hygienic_name(&orig);
                     *name = renamed.clone();
                     renames.insert(orig, renamed);
                 }
@@ -1288,6 +1302,21 @@ fn instantiate_template(
     }
 }
 
+fn collect_all_idents(expr: &SExpr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        SExprKind::Ident(s) => {
+            out.insert(s.clone());
+        }
+        SExprKind::Caret(inner) => collect_all_idents(inner, out),
+        SExprKind::List(items) | SExprKind::Vector(items) => {
+            for item in items {
+                collect_all_idents(item, out);
+            }
+        }
+        SExprKind::Int(_, _) | SExprKind::Float(_, _) | SExprKind::Char(_) | SExprKind::Str(_) => {}
+    }
+}
+
 fn collect_param_names(params: &[SExpr], out: &mut HashSet<String>) {
     let mut i = 0;
     while i < params.len() {
@@ -1373,6 +1402,43 @@ mod tests {
         assert!(
             out.contains("(!= tmp__m1 tmp)"),
             "caller `tmp` must remain uncaptured in:\n{out}"
+        );
+    }
+
+    #[test]
+    fn hygiene_avoids_colliding_with_existing_user_idents() {
+        let src = r#"
+            (defmacro keep [x]
+              (let [tmp 20] x))
+
+            (defmacro unbox [bx extra]
+              (match bx
+                [(MkBox v) (+ v extra)]))
+
+            (defmacro const-fn [val]
+              (fn [x] val))
+
+            (defn main []
+              (let [tmp__m1 10
+                    tmp__m2 11
+                    v__m3 100
+                    x__m4 42]
+                (keep tmp__m1)
+                (unbox (MkBox 1) v__m3)
+                ((const-fn x__m4) 0)))
+        "#;
+        let out = expand_str(src).expect("expand");
+        assert!(
+            out.contains("(let [tmp__m3 20] tmp__m1)"),
+            "template `tmp` must skip pre-existing `tmp__m1` and `tmp__m2`:\n{out}"
+        );
+        assert!(
+            !out.contains("[(MkBox v__m3)"),
+            "template pattern binder `v` must not collide with `v__m3`:\n{out}"
+        );
+        assert!(
+            !out.contains("(fn [x__m4] x__m4)"),
+            "template param `x` must not capture `x__m4`:\n{out}"
         );
     }
 
