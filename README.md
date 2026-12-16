@@ -115,7 +115,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 
 - [RFC-1: Core Language & WasmGC Compiler Architecture](docs/rfcs/rfc-1.md) — Implemented
 - [RFC-2: Compound Data (Tuples, Records, ADTs) & Pattern Matching](docs/rfcs/rfc-2.md) — Implemented
-- **RFC-3 (Planned):** Local recursion (`letrec`), UTF-8 strings (`(array i8)`), and immutable arrays/vectors
+- [RFC-3: Local Recursion (`letrec`), UTF-8 Strings (`str`), and Immutable Arrays (`(array T)`)](docs/rfcs/rfc-3.md) — Draft
 - **RFC-4 (Planned):** Compile-time macro expansion
 
 ## Contributing
