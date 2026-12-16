@@ -11,6 +11,44 @@ use super::{
     LoweredExprKind, Lowerer, RecordId, ScopeBinding, SigId, SubtypeId, WasmValType,
 };
 
+struct CaptureInfo {
+    field_index: usize,
+    ty: ConcreteType,
+    nullable: bool,
+}
+
+struct InnerCapture {
+    name: String,
+    field: Option<CaptureInfo>,
+}
+
+fn insert_capture_bindings(
+    inner_captures: Vec<InnerCapture>,
+    env_local: LocalId,
+    subtype_id: SubtypeId,
+    inner_scope: &mut HashMap<String, ScopeBinding>,
+) {
+    for cap in inner_captures {
+        match cap.field {
+            None => {
+                inner_scope.insert(cap.name, ScopeBinding::Unit);
+            }
+            Some(info) => {
+                inner_scope.insert(
+                    cap.name,
+                    ScopeBinding::Capture {
+                        index: info.field_index,
+                        ty: info.ty,
+                        env_local,
+                        subtype_id,
+                        nullable: info.nullable,
+                    },
+                );
+            }
+        }
+    }
+}
+
 impl<'a> Lowerer<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_lambda(
@@ -38,16 +76,19 @@ impl<'a> Lowerer<'a> {
 
         let mut cap_exprs = Vec::new();
         let mut cap_wasm_fields = Vec::new();
-        let mut inner_captures: Vec<(String, Option<(usize, ConcreteType)>)> = Vec::new();
+        let mut inner_captures: Vec<InnerCapture> = Vec::new();
 
         for fv in free_vars {
             match &outer_scope[&fv] {
                 ScopeBinding::Unit => {
-                    inner_captures.push((fv, None));
+                    inner_captures.push(InnerCapture {
+                        name: fv,
+                        field: None,
+                    });
                 }
                 ScopeBinding::Local(lid, cty) | ScopeBinding::SelfEnv(lid, cty) => {
                     let wty = self.to_wasm_type(cty)?.unwrap();
-                    let idx = cap_wasm_fields.len();
+                    let field_index = cap_wasm_fields.len();
                     cap_wasm_fields.push(ClosureCaptureField {
                         ty: wty,
                         mutable_nullable: false,
@@ -56,7 +97,14 @@ impl<'a> Lowerer<'a> {
                         kind: LoweredExprKind::LocalGet(*lid),
                         wasm_ty: Some(wty),
                     });
-                    inner_captures.push((fv, Some((idx, cty.clone()))));
+                    inner_captures.push(InnerCapture {
+                        name: fv,
+                        field: Some(CaptureInfo {
+                            field_index,
+                            ty: cty.clone(),
+                            nullable: false,
+                        }),
+                    });
                 }
                 ScopeBinding::Capture {
                     index,
@@ -66,7 +114,7 @@ impl<'a> Lowerer<'a> {
                     nullable,
                 } => {
                     let wty = self.to_wasm_type(ty)?.unwrap();
-                    let idx = cap_wasm_fields.len();
+                    let field_index = cap_wasm_fields.len();
                     cap_wasm_fields.push(ClosureCaptureField {
                         ty: wty,
                         mutable_nullable: false,
@@ -80,7 +128,14 @@ impl<'a> Lowerer<'a> {
                         },
                         wasm_ty: Some(wty),
                     });
-                    inner_captures.push((fv, Some((idx, ty.clone()))));
+                    inner_captures.push(InnerCapture {
+                        name: fv,
+                        field: Some(CaptureInfo {
+                            field_index,
+                            ty: ty.clone(),
+                            nullable: false,
+                        }),
+                    });
                 }
             }
         }
@@ -95,25 +150,7 @@ impl<'a> Lowerer<'a> {
         let env_local = inner_ctx.alloc_param();
 
         let mut inner_scope = HashMap::new();
-        for (name, cap_opt) in inner_captures {
-            match cap_opt {
-                None => {
-                    inner_scope.insert(name, ScopeBinding::Unit);
-                }
-                Some((idx, cty)) => {
-                    inner_scope.insert(
-                        name,
-                        ScopeBinding::Capture {
-                            index: idx,
-                            ty: cty,
-                            env_local,
-                            subtype_id,
-                            nullable: false,
-                        },
-                    );
-                }
-            }
-        }
+        insert_capture_bindings(inner_captures, env_local, subtype_id, &mut inner_scope);
 
         let mut wasm_params = Vec::new();
         for ((pname, _), cty) in params.iter().zip(param_ctys) {
@@ -222,8 +259,7 @@ impl<'a> Lowerer<'a> {
 
             let mut cap_exprs = Vec::new();
             let mut cap_fields = Vec::new();
-            type LetRecCapture = (String, Option<(usize, ConcreteType, bool)>);
-            let mut inner_captures: Vec<LetRecCapture> = Vec::new();
+            let mut inner_captures: Vec<InnerCapture> = Vec::new();
             let bp_start = backpatches.len();
 
             for fv in free_vars {
@@ -236,7 +272,7 @@ impl<'a> Lowerer<'a> {
                     let sib_cty = pending[sib_idx].fn_cty.clone();
                     let sib_local = pending[sib_idx].local_id;
                     let wty = WasmValType::ClosureRef(sib_sig);
-                    let cap_idx = cap_fields.len();
+                    let field_index = cap_fields.len();
                     cap_fields.push(ClosureCaptureField {
                         ty: wty,
                         mutable_nullable: true,
@@ -245,16 +281,26 @@ impl<'a> Lowerer<'a> {
                         kind: LoweredExprKind::NullRef(wty),
                         wasm_ty: Some(wty),
                     });
-                    inner_captures.push((fv, Some((cap_idx, sib_cty, true))));
-                    backpatches.push((local_id, SubtypeId(0), cap_idx, sib_local));
+                    inner_captures.push(InnerCapture {
+                        name: fv,
+                        field: Some(CaptureInfo {
+                            field_index,
+                            ty: sib_cty,
+                            nullable: true,
+                        }),
+                    });
+                    backpatches.push((local_id, SubtypeId(0), field_index, sib_local));
                 } else {
                     match &outer_scope[&fv] {
                         ScopeBinding::Unit => {
-                            inner_captures.push((fv, None));
+                            inner_captures.push(InnerCapture {
+                                name: fv,
+                                field: None,
+                            });
                         }
                         ScopeBinding::Local(lid, cty) | ScopeBinding::SelfEnv(lid, cty) => {
                             let wty = self.to_wasm_type(cty)?.unwrap();
-                            let cap_idx = cap_fields.len();
+                            let field_index = cap_fields.len();
                             cap_fields.push(ClosureCaptureField {
                                 ty: wty,
                                 mutable_nullable: false,
@@ -263,7 +309,14 @@ impl<'a> Lowerer<'a> {
                                 kind: LoweredExprKind::LocalGet(*lid),
                                 wasm_ty: Some(wty),
                             });
-                            inner_captures.push((fv, Some((cap_idx, cty.clone(), false))));
+                            inner_captures.push(InnerCapture {
+                                name: fv,
+                                field: Some(CaptureInfo {
+                                    field_index,
+                                    ty: cty.clone(),
+                                    nullable: false,
+                                }),
+                            });
                         }
                         ScopeBinding::Capture {
                             index,
@@ -273,7 +326,7 @@ impl<'a> Lowerer<'a> {
                             nullable,
                         } => {
                             let wty = self.to_wasm_type(ty)?.unwrap();
-                            let cap_idx = cap_fields.len();
+                            let field_index = cap_fields.len();
                             cap_fields.push(ClosureCaptureField {
                                 ty: wty,
                                 mutable_nullable: false,
@@ -287,7 +340,14 @@ impl<'a> Lowerer<'a> {
                                 },
                                 wasm_ty: Some(wty),
                             });
-                            inner_captures.push((fv, Some((cap_idx, ty.clone(), false))));
+                            inner_captures.push(InnerCapture {
+                                name: fv,
+                                field: Some(CaptureInfo {
+                                    field_index,
+                                    ty: ty.clone(),
+                                    nullable: false,
+                                }),
+                            });
                         }
                     }
                 }
@@ -303,25 +363,7 @@ impl<'a> Lowerer<'a> {
 
             let mut inner_scope = HashMap::new();
             inner_scope.insert(b.name.clone(), ScopeBinding::SelfEnv(env_local, fn_cty));
-            for (name, cap_opt) in inner_captures {
-                match cap_opt {
-                    None => {
-                        inner_scope.insert(name, ScopeBinding::Unit);
-                    }
-                    Some((cap_idx, cty, nullable)) => {
-                        inner_scope.insert(
-                            name,
-                            ScopeBinding::Capture {
-                                index: cap_idx,
-                                ty: cty,
-                                env_local,
-                                subtype_id,
-                                nullable,
-                            },
-                        );
-                    }
-                }
-            }
+            insert_capture_bindings(inner_captures, env_local, subtype_id, &mut inner_scope);
 
             let mut wasm_params = Vec::new();
             for ((pname, _), cty) in b.params.iter().zip(param_ctys) {
