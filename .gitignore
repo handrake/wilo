@@ -1,2 +1,3 @@
 /target
 *.wat
+!src/emit_wat/wat/*.wat
