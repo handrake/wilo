@@ -1,7 +1,7 @@
 mod common;
 
 use common::{run_wat_if_wasmtime, run_wat_output_if_wasmtime};
-use wilo::compile_to_wat;
+use wilo::{compile_sources_to_wat, compile_to_wat};
 
 #[test]
 fn rfc3_end_to_end_sequences_example() {
@@ -310,5 +310,412 @@ fn benchmark_readiness_array_dot_product_with_clock_and_assert() {
     let wat = compile_to_wat(src).expect("compile dot-product benchmark");
     if let Some(stdout) = run_wat_if_wasmtime(&wat) {
         assert_eq!(stdout, "10100\n");
+    }
+}
+
+#[test]
+fn rfc8_end_to_end_example() {
+    let src = r#"
+        (defn main []
+          ;; Build a 4096-byte page in place, then freeze with zero copy
+          (let [b (bytes-builder-zeroed 4096)]
+            (bytes-builder-set-i32-be b 0 1464421455i32) ;; magic "WILO"
+            (bytes-builder-set-i64-le b 8 123456789012345)
+            (let [page (bytes-builder-freeze b)]
+              (assert (= (bytes-len page) 4096))
+              (assert (= (bytes-get-i32-be page 0) 1464421455i32))
+              (assert (= (bytes-get-i64-le page 8) 123456789012345))
+              (assert (< (bytes-from-str "abc") (bytes-from-str "abd")))
+              (println "RFC8_OK"))))
+    "#;
+    let wat = compile_to_wat(src).expect("compile RFC-8 example");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "RFC8_OK\n");
+    }
+}
+
+#[test]
+fn rfc8_bytes_and_builder_ops_endianness_and_ord() {
+    let src = r#"
+        (defn make-byte [^i32 v] -> bytes
+          (let [b (bytes-builder-with-capacity 1)]
+            (bytes-builder-push b v)
+            (bytes-builder-freeze b)))
+
+        (defn main []
+          ;; Empty and low-8-bit wrapping
+          (let [e (bytes-empty)]
+            (assert (= (bytes-len e) 0))
+            (assert (= e (bytes-from-str "")))
+            (assert (= e (bytes-builder-freeze (bytes-builder-new)))))
+
+          (let [b (bytes-builder-new)]
+            (assert (= (bytes-builder-len b) 0))
+            (bytes-builder-push b 255i32)
+            (bytes-builder-push b 256i32) ;; wraps to 0
+            (bytes-builder-push b -1i32)  ;; wraps to 255
+            (bytes-builder-push b 513i32) ;; wraps to 1
+            (assert (= (bytes-builder-len b) 4))
+            (assert (= (bytes-builder-get b 0) 255i32))
+            (assert (= (bytes-builder-get b 1) 0i32))
+            (assert (= (bytes-builder-get b 2) 255i32))
+            (assert (= (bytes-builder-get b 3) 1i32))
+            (bytes-builder-set b 1 128i32)
+            (assert (= (bytes-builder-get b 1) 128i32))
+            ;; Trimmed freeze (cap grew to 16, len = 4)
+            (let [xs (bytes-builder-freeze b)]
+              (assert (= (bytes-len xs) 4))
+              (assert (= (bytes-get xs 0) 255i32))
+              (assert (= (bytes-get xs 1) 128i32))
+              (assert (= (bytes-get xs 2) 255i32))
+              (assert (= (bytes-get xs 3) 1i32))))
+
+          ;; Growth across multiple reallocations (0 -> 16 -> 32 -> 64 -> 128 -> 256)
+          (let [b (bytes-builder-new)]
+            (letrec [loop (fn [^i64 i]
+                            (if (= i 200)
+                              nil
+                              (do
+                                (bytes-builder-push b (i64->i32 i))
+                                (loop (+ i 1)))))]
+              (loop 0))
+            (bytes-builder-push-bytes b (bytes-empty))
+            (bytes-builder-push-bytes b (bytes-from-str "tail"))
+            (let [xs (bytes-builder-freeze b)]
+              (assert (= (bytes-len xs) 204))
+              (assert (= (bytes-get xs 0) 0i32))
+              (assert (= (bytes-get xs 127) 127i32))
+              (assert (= (bytes-get xs 128) 128i32))
+              (assert (= (bytes-get xs 199) 199i32))
+              (assert (= (bytes-to-str (bytes-slice xs 200 204)) "tail"))))
+
+          ;; Zero-copy freeze (len == cap) vs trimmed freeze (len < cap)
+          (let [z (bytes-builder-with-capacity 4)]
+            (bytes-builder-push-i32-be z 16909060i32) ;; 0x01020304
+            (let [fz (bytes-builder-freeze z)]
+              (assert (= (bytes-len fz) 4))
+              (assert (= (bytes-get fz 0) 1i32))
+              (assert (= (bytes-get fz 1) 2i32))
+              (assert (= (bytes-get fz 2) 3i32))
+              (assert (= (bytes-get fz 3) 4i32))))
+          (let [t (bytes-builder-with-capacity 128)]
+            (bytes-builder-push-bytes t (bytes-from-str "abc"))
+            (let [ft (bytes-builder-freeze t)]
+              (assert (= (bytes-len ft) 3))
+              (assert (= (bytes-to-str ft) "abc"))))
+
+          ;; Endianness round-trips via push and in-place set (including negative, MIN, MAX)
+          (let [b (bytes-builder-new)]
+            (bytes-builder-push-i32-le b 16909060i32)          ;; 0x01020304
+            (bytes-builder-push-i32-be b 16909060i32)
+            (bytes-builder-push-i32-le b -2147483648i32)       ;; i32::MIN
+            (bytes-builder-push-i32-be b 2147483647i32)        ;; i32::MAX
+            (bytes-builder-push-i32-le b -1i32)
+            (bytes-builder-push-i64-le b 72623859790382856)    ;; 0x0102030405060708
+            (bytes-builder-push-i64-be b 72623859790382856)
+            (bytes-builder-push-i64-le b -9223372036854775808) ;; i64::MIN
+            (bytes-builder-push-i64-be b 9223372036854775807)  ;; i64::MAX
+            (bytes-builder-push-i64-le b -42)
+            (let [xs (bytes-builder-freeze b)]
+              (assert (= (bytes-len xs) 60))
+              ;; Check raw LE bytes of 0x01020304
+              (assert (= (bytes-get xs 0) 4i32))
+              (assert (= (bytes-get xs 3) 1i32))
+              ;; Check raw BE bytes of 0x01020304
+              (assert (= (bytes-get xs 4) 1i32))
+              (assert (= (bytes-get xs 7) 4i32))
+              (assert (= (bytes-get-i32-le xs 0) 16909060i32))
+              (assert (= (bytes-get-i32-be xs 4) 16909060i32))
+              (assert (= (bytes-get-i32-le xs 8) -2147483648i32))
+              (assert (= (bytes-get-i32-be xs 12) 2147483647i32))
+              (assert (= (bytes-get-i32-le xs 16) -1i32))
+              (assert (= (bytes-get-i64-le xs 20) 72623859790382856))
+              (assert (= (bytes-get-i64-be xs 28) 72623859790382856))
+              (assert (= (bytes-get-i64-le xs 36) -9223372036854775808))
+              (assert (= (bytes-get-i64-be xs 44) 9223372036854775807))
+              (assert (= (bytes-get-i64-le xs 52) -42))))
+
+          ;; In-place set-i32/i64 on zeroed builder
+          (let [b (bytes-builder-zeroed 24)]
+            (assert (= (bytes-builder-get b 10) 0i32))
+            (bytes-builder-set-i32-le b 0 -123456i32)
+            (bytes-builder-set-i32-be b 4 -123456i32)
+            (bytes-builder-set-i64-le b 8 -9223372036854775808)
+            (bytes-builder-set-i64-be b 16 9223372036854775807)
+            (let [xs (bytes-builder-freeze b)]
+              (assert (= (bytes-get-i32-le xs 0) -123456i32))
+              (assert (= (bytes-get-i32-be xs 4) -123456i32))
+              (assert (= (bytes-get-i64-le xs 8) -9223372036854775808))
+              (assert (= (bytes-get-i64-be xs 16) 9223372036854775807))))
+
+          ;; Slice & concat
+          (let [a (bytes-from-str "hello")
+                b (bytes-from-str " world")
+                c (bytes-concat a b)]
+            (assert (= (bytes-to-str c) "hello world"))
+            (assert (= (bytes-to-str (bytes-slice c 3 8)) "lo wo"))
+            (assert (= (bytes-len (bytes-slice c 5 5)) 0))
+            (assert (= (bytes-concat (bytes-empty) a) a)))
+
+          ;; Unsigned lexicographic comparisons (0x7F < 0x80 < 0xFF)
+          (let [lo (make-byte 127i32)
+                hi (make-byte 128i32)
+                ff (make-byte 255i32)
+                ab (bytes-from-str "ab")
+                abc (bytes-from-str "abc")
+                abd (bytes-from-str "abd")]
+            (assert (= lo lo))
+            (assert (= lo (make-byte 127i32)))
+            (assert (!= lo hi))
+            (assert (< lo hi))
+            (assert (< hi ff))
+            (assert (<= lo lo))
+            (assert (<= lo hi))
+            (assert (> hi lo))
+            (assert (>= ff ff))
+            (assert (< ab abc))
+            (assert (< abc abd))
+            (assert (< (bytes-empty) lo)))
+
+          (println "BYTES_OPS_OK"))
+    "#;
+    let wat = compile_to_wat(src).expect("compile bytes ops");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "BYTES_OPS_OK\n");
+    }
+}
+
+#[test]
+fn rfc8_utf8_validation_and_roundtrips() {
+    let src = r#"
+        (defn from-2 [^i32 a ^i32 b] -> bytes
+          (let [x (bytes-builder-with-capacity 2)]
+            (bytes-builder-push x a)
+            (bytes-builder-push x b)
+            (bytes-builder-freeze x)))
+
+        (defn from-3 [^i32 a ^i32 b ^i32 c] -> bytes
+          (let [x (bytes-builder-with-capacity 3)]
+            (bytes-builder-push x a)
+            (bytes-builder-push x b)
+            (bytes-builder-push x c)
+            (bytes-builder-freeze x)))
+
+        (defn from-4 [^i32 a ^i32 b ^i32 c ^i32 d] -> bytes
+          (let [x (bytes-builder-with-capacity 4)]
+            (bytes-builder-push x a)
+            (bytes-builder-push x b)
+            (bytes-builder-push x c)
+            (bytes-builder-push x d)
+            (bytes-builder-freeze x)))
+
+        (defn main []
+          ;; Valid round-trips: empty, ASCII, 2/3/4-byte, Unicode boundaries
+          (let [s "hello café 안녕 \u{1F600} \u{007F}\u{0080}\u{07FF}\u{0800}\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{10FFFF}"
+                b (bytes-from-str s)]
+            (assert (bytes-valid-utf8? (bytes-empty)))
+            (assert (= (bytes-to-str (bytes-empty)) ""))
+            (assert (bytes-valid-utf8? b))
+            (assert (= (bytes-to-str b) s)))
+
+          ;; Overlong encodings
+          (assert (not (bytes-valid-utf8? (from-2 192i32 175i32))))          ;; C0 AF
+          (assert (not (bytes-valid-utf8? (from-2 193i32 128i32))))          ;; C1 80
+          (assert (not (bytes-valid-utf8? (from-3 224i32 128i32 175i32))))   ;; E0 80 AF
+          (assert (not (bytes-valid-utf8? (from-3 224i32 159i32 191i32))))   ;; E0 9F BF
+          (assert (bytes-valid-utf8? (from-3 224i32 160i32 128i32)))         ;; E0 A0 80 (U+0800)
+          (assert (not (bytes-valid-utf8? (from-4 240i32 128i32 128i32 175i32)))) ;; F0 80 80 AF
+          (assert (not (bytes-valid-utf8? (from-4 240i32 143i32 191i32 191i32)))) ;; F0 8F BF BF
+          (assert (bytes-valid-utf8? (from-4 240i32 144i32 128i32 128i32)))       ;; F0 90 80 80 (U+10000)
+
+          ;; Surrogates U+D800..U+DFFF
+          (assert (bytes-valid-utf8? (from-3 237i32 159i32 191i32)))         ;; ED 9F BF (U+D7FF)
+          (assert (not (bytes-valid-utf8? (from-3 237i32 160i32 128i32))))   ;; ED A0 80 (U+D800)
+          (assert (not (bytes-valid-utf8? (from-3 237i32 191i32 191i32))))   ;; ED BF BF (U+DFFF)
+
+          ;; > U+10FFFF
+          (assert (bytes-valid-utf8? (from-4 244i32 143i32 191i32 191i32)))  ;; F4 8F BF BF (U+10FFFF)
+          (assert (not (bytes-valid-utf8? (from-4 244i32 144i32 128i32 128i32)))) ;; F4 90 80 80
+          (assert (not (bytes-valid-utf8? (from-4 245i32 128i32 128i32 128i32)))) ;; F5 80 80 80
+
+          ;; Truncated / stray continuation / 0xFF
+          (assert (not (bytes-valid-utf8? (bytes-slice (bytes-from-str "안") 0 1))))
+          (assert (not (bytes-valid-utf8? (bytes-slice (bytes-from-str "안") 0 2))))
+          (assert (not (bytes-valid-utf8? (bytes-slice (bytes-from-str "\u{1F600}") 0 3))))
+          (assert (not (bytes-valid-utf8? (from-2 194i32 65i32))))           ;; C2 'A'
+          (assert (not (bytes-valid-utf8? (from-3 226i32 130i32 65i32))))    ;; E2 82 'A'
+          (assert (not (bytes-valid-utf8? (from-4 240i32 159i32 65i32 128i32))))
+          (let [b1 (bytes-builder-with-capacity 1)]
+            (bytes-builder-push b1 128i32)
+            (assert (not (bytes-valid-utf8? (bytes-builder-freeze b1)))))
+          (let [b2 (bytes-builder-with-capacity 1)]
+            (bytes-builder-push b2 255i32)
+            (assert (not (bytes-valid-utf8? (bytes-builder-freeze b2)))))
+
+          (println "UTF8_OK"))
+    "#;
+    let wat = compile_to_wat(src).expect("compile utf8 validation");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "UTF8_OK\n");
+    }
+}
+
+#[test]
+fn rfc8_bounds_utf8_and_post_freeze_traps() {
+    let cases = [
+        // bytes out-of-bounds & i64::MAX overflow attempts
+        r#"(defn main [] (let [_ (bytes-get (bytes-empty) 0)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get (bytes-from-str "a") -1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get (bytes-from-str "a") 1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i32-le (bytes-from-str "abc") 0)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i32-le (bytes-from-str "abcd") 1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i32-be (bytes-from-str "abcd") 9223372036854775807)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i32-be (bytes-from-str "abcd") -1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i64-le (bytes-from-str "1234567") 0)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i64-le (bytes-from-str "12345678") 1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i64-be (bytes-from-str "12345678") 9223372036854775807)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-get-i64-be (bytes-from-str "12345678") -9223372036854775808)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-slice (bytes-from-str "abc") -1 1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-slice (bytes-from-str "abc") 2 1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-slice (bytes-from-str "abc") 0 4)] nil))"#,
+        // Invalid UTF-8 in bytes-to-str
+        r#"(defn main [] (let [b (bytes-builder-new)] (bytes-builder-push b 255i32) (let [_ (bytes-to-str (bytes-builder-freeze b))] nil)))"#,
+        r#"(defn main [] (let [_ (bytes-to-str (bytes-slice (bytes-from-str "안") 0 2))] nil))"#,
+        // Negative / overflowing builder capacity & zeroed length
+        r#"(defn main [] (let [_ (bytes-builder-with-capacity -1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-builder-with-capacity 2147483648)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-builder-zeroed -1)] nil))"#,
+        r#"(defn main [] (let [_ (bytes-builder-zeroed 2147483648)] nil))"#,
+        // Builder out-of-bounds (including i64::MAX overflow attempt)
+        r#"(defn main [] (let [b (bytes-builder-with-capacity 10)] (let [_ (bytes-builder-get b 0)] nil)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 3)] (bytes-builder-set-i32-le b 0 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 4)] (bytes-builder-set-i32-be b 9223372036854775807 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 7)] (bytes-builder-set-i64-le b 0 1)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 8)] (bytes-builder-set-i64-be b 9223372036854775807 1)))"#,
+        // Every post-freeze operation traps (all 14)
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b) _ (bytes-builder-len b)] nil))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b) _ (bytes-builder-get b 0)] nil))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-set b 0 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-set-i32-le b 0 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-set-i32-be b 0 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-set-i64-le b 0 1)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-set-i64-be b 0 1)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push b 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push-bytes b (bytes-empty))))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push-i32-le b 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push-i32-be b 1i32)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push-i64-le b 1)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b)] (bytes-builder-push-i64-be b 1)))"#,
+        r#"(defn main [] (let [b (bytes-builder-zeroed 16) _ (bytes-builder-freeze b) _ (bytes-builder-freeze b)] nil))"#,
+    ];
+    for src in cases {
+        let wat = compile_to_wat(src).unwrap_or_else(|e| panic!("failed to compile {src}: {e}"));
+        if let Some(out) = run_wat_output_if_wasmtime(&wat) {
+            assert!(
+                !out.status.success(),
+                "expected trap for `{src}`, but it succeeded"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("unreachable"),
+                "expected unreachable trap for `{src}`, got:\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rfc8_first_class_wrappers_and_collections() {
+    let std_option = include_str!("../std/option.wilo");
+    let std_vec = include_str!("../std/vec.wilo");
+    let std_ordmap = include_str!("../std/ordmap.wilo");
+    let src = r#"
+        (defn apply1 [f x] (f x))
+        (defn apply2 [f x y] (f x y))
+
+        (defn make-byte [^i32 v] -> bytes
+          (let [b (bytes-builder-with-capacity 1)]
+            (bytes-builder-push b v)
+            (bytes-builder-freeze b)))
+
+        (defn main []
+          ;; First-class builtin wrappers
+          (let [b (bytes-builder-new)
+                _ (apply2 bytes-builder-push b 65i32)
+                _ (apply2 bytes-builder-push b 66i32)
+                xs (apply1 bytes-builder-freeze b)]
+            (assert (= (apply1 bytes-len xs) 2))
+            (assert (apply1 bytes-valid-utf8? xs)))
+
+          ;; (Vec bytes)
+          (let [v0 (as (Vec bytes) (vec-empty))
+                v1 (vec-push v0 (make-byte 128i32))
+                v2 (vec-push v1 (make-byte 127i32))
+                v3 (vec-push v2 (bytes-from-str "hi"))]
+            (assert (= (vec-len v3) 3))
+            (assert (= (option-unwrap-or (vec-get v3 0) (bytes-empty)) (make-byte 128i32)))
+            (assert (= (option-unwrap-or (vec-get v3 2) (bytes-empty)) (bytes-from-str "hi"))))
+
+          ;; (OrdMap bytes i64) with unsigned ordering (0x7F < 0x80 < 0xFF)
+          (let [k7f (make-byte 127i32)
+                k80 (make-byte 128i32)
+                kff (make-byte 255i32)
+                m0 (as (OrdMap bytes i64) (ordmap-empty))
+                m1 (ordmap-set m0 kff 3)
+                m2 (ordmap-set m1 k80 2)
+                m3 (ordmap-set m2 k7f 1)]
+            (assert (= (ordmap-len m3) 3))
+            (assert (= (option-unwrap-or (ordmap-get m3 k7f) -1) 1))
+            (assert (= (option-unwrap-or (ordmap-get m3 k80) -1) 2))
+            (assert (= (option-unwrap-or (ordmap-get m3 kff) -1) 3))
+            (assert (= (option-unwrap-or (ordmap-get m3 (bytes-empty)) -1) -1))
+            (match (ordmap-min m3)
+              [(Some (tuple k _)) (assert (= k k7f))]
+              [(None) (assert false)])
+            (match (ordmap-max m3)
+              [(Some (tuple k _)) (assert (= k kff))]
+              [(None) (assert false)]))
+
+          (println "BYTES_COLL_OK"))
+    "#;
+    let wat = compile_sources_to_wat(&[
+        ("std/option.wilo", std_option),
+        ("std/vec.wilo", std_vec),
+        ("std/ordmap.wilo", std_ordmap),
+        ("app.wilo", src),
+    ])
+    .unwrap_or_else(|e| panic!("compile failed:\n{}", e.format()));
+    assert!(wat.contains("wrap_builtin_bytes_valid_utf8_q"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "BYTES_COLL_OK\n");
+    }
+}
+
+#[test]
+fn rfc8_bytes_without_strings_runs_in_wasmtime() {
+    let src = r#"
+        (defn main []
+          (let [b (bytes-builder-new)]
+            (bytes-builder-push-i32-le b 42i32)
+            (let [xs (bytes-builder-freeze b)]
+              (print-i64 (i32->i64 (bytes-get-i32-le xs 0))))))
+    "#;
+    let wat = compile_to_wat(src).expect("compile bytes without str");
+    assert!(!wat.contains("$str"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "42");
+    }
+
+    let builder_only = r#"
+        (defn main []
+          (let [b (bytes-builder-zeroed 8)]
+            (bytes-builder-set-i64-le b 0 99)
+            (print-i64 (bytes-builder-len b))))
+    "#;
+    let wat2 = compile_to_wat(builder_only).expect("compile builder only");
+    assert!(!wat2.contains("$str"));
+    assert!(!wat2.contains("$bytes_eq"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat2) {
+        assert_eq!(stdout, "8");
     }
 }

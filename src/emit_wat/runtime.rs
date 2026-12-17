@@ -8,6 +8,9 @@ use super::types::{array_helper_name, format_val_type};
 const WASI_PRELUDE_WAT: &str = include_str!("wat/wasi_prelude.wat");
 const RUNTIME_SHIMS_WAT: &str = include_str!("wat/runtime_shims.wat");
 const STRING_HELPERS_WAT: &str = include_str!("wat/string_helpers.wat");
+const BYTES_HELPERS_WAT: &str = include_str!("wat/bytes_helpers.wat");
+const BYTES_STR_HELPERS_WAT: &str = include_str!("wat/bytes_str_helpers.wat");
+const BYTES_BUILDER_HELPERS_WAT: &str = include_str!("wat/bytes_builder_helpers.wat");
 
 impl<'a> WatEmitter<'a> {
     pub(super) fn emit_wasi_prelude(&mut self) {
@@ -31,6 +34,21 @@ impl<'a> WatEmitter<'a> {
 
     pub(super) fn emit_string_helpers(&mut self) {
         self.out.push_str(STRING_HELPERS_WAT);
+        self.out.push('\n');
+    }
+
+    pub(super) fn emit_bytes_helpers(&mut self) {
+        self.out.push_str(BYTES_HELPERS_WAT);
+        self.out.push('\n');
+    }
+
+    pub(super) fn emit_bytes_str_helpers(&mut self) {
+        self.out.push_str(BYTES_STR_HELPERS_WAT);
+        self.out.push('\n');
+    }
+
+    pub(super) fn emit_bytes_builder_helpers(&mut self) {
+        self.out.push_str(BYTES_BUILDER_HELPERS_WAT);
         self.out.push('\n');
     }
 

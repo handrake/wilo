@@ -14,7 +14,19 @@ use super::{
 impl TypeChecker {
     fn register_types(&mut self, program: &Program) -> Result<(), CompileError> {
         let reserved_types = [
-            "i32", "i64", "f32", "f64", "bool", "char", "unit", "str", "fn", "tuple", "array",
+            "i32",
+            "i64",
+            "f32",
+            "f64",
+            "bool",
+            "char",
+            "unit",
+            "str",
+            "bytes",
+            "bytes-builder",
+            "fn",
+            "tuple",
+            "array",
         ];
 
         // Pass 1: register all nominal type names and their arities so mutually

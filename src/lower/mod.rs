@@ -47,6 +47,8 @@ pub enum WasmValType {
     AdtRef(AdtId),
     AdtVariantRef(AdtId, usize),
     StrRef,
+    BytesRef,
+    BytesBuilderRef,
     ArrayRef(ArrayId),
     UnitArrayRef,
 }
@@ -61,6 +63,8 @@ impl WasmValType {
                 | WasmValType::AdtRef(_)
                 | WasmValType::AdtVariantRef(_, _)
                 | WasmValType::StrRef
+                | WasmValType::BytesRef
+                | WasmValType::BytesBuilderRef
                 | WasmValType::ArrayRef(_)
                 | WasmValType::UnitArrayRef
         )
@@ -300,6 +304,8 @@ pub struct LoweredModule {
     pub closure_sigs: Vec<ClosureSig>,
     pub closure_subtypes: Vec<ClosureSubtype>,
     pub uses_strings: bool,
+    pub uses_bytes: bool,
+    pub uses_bytes_builder: bool,
     pub uses_unit_array: bool,
     pub string_literals: Vec<Vec<u8>>,
     pub arrays: Vec<LoweredArray>,
@@ -319,6 +325,8 @@ pub fn lower(program: &TypedProgram) -> Result<LoweredModule, CompileError> {
         closure_sigs: lowerer.closure_sigs,
         closure_subtypes: lowerer.closure_subtypes,
         uses_strings: lowerer.uses_strings,
+        uses_bytes: lowerer.uses_bytes,
+        uses_bytes_builder: lowerer.uses_bytes_builder,
         uses_unit_array: lowerer.uses_unit_array,
         string_literals: lowerer.string_literals,
         arrays: lowerer.arrays,
@@ -379,6 +387,8 @@ pub(super) struct Lowerer<'a> {
     pub(super) sig_intern: HashMap<(Vec<WasmValType>, Option<WasmValType>), SigId>,
     pub(super) closure_subtypes: Vec<ClosureSubtype>,
     pub(super) uses_strings: bool,
+    pub(super) uses_bytes: bool,
+    pub(super) uses_bytes_builder: bool,
     pub(super) uses_unit_array: bool,
     pub(super) string_literals: Vec<Vec<u8>>,
     pub(super) str_lit_intern: HashMap<Vec<u8>, StrLitId>,
@@ -411,6 +421,8 @@ impl<'a> Lowerer<'a> {
             sig_intern: HashMap::new(),
             closure_subtypes: Vec::new(),
             uses_strings: false,
+            uses_bytes: false,
+            uses_bytes_builder: false,
             uses_unit_array: false,
             string_literals: Vec::new(),
             str_lit_intern: HashMap::new(),

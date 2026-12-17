@@ -723,9 +723,51 @@ impl<'a> Lowerer<'a> {
                         | Builtin::StrSlice
                         | Builtin::PrintStr
                         | Builtin::Println
+                        | Builtin::BytesFromStr
+                        | Builtin::BytesToStr
                 ) || operand_ty == ConcreteType::Str
                 {
                     self.uses_strings = true;
+                }
+                if matches!(
+                    builtin,
+                    Builtin::BytesEmpty
+                        | Builtin::BytesLen
+                        | Builtin::BytesGet
+                        | Builtin::BytesGetI32Le
+                        | Builtin::BytesGetI32Be
+                        | Builtin::BytesGetI64Le
+                        | Builtin::BytesGetI64Be
+                        | Builtin::BytesSlice
+                        | Builtin::BytesConcat
+                        | Builtin::BytesFromStr
+                        | Builtin::BytesValidUtf8
+                        | Builtin::BytesToStr
+                ) || operand_ty == ConcreteType::Bytes
+                {
+                    self.uses_bytes = true;
+                }
+                if matches!(
+                    builtin,
+                    Builtin::BytesBuilderNew
+                        | Builtin::BytesBuilderWithCapacity
+                        | Builtin::BytesBuilderZeroed
+                        | Builtin::BytesBuilderLen
+                        | Builtin::BytesBuilderGet
+                        | Builtin::BytesBuilderSet
+                        | Builtin::BytesBuilderSetI32Le
+                        | Builtin::BytesBuilderSetI32Be
+                        | Builtin::BytesBuilderSetI64Le
+                        | Builtin::BytesBuilderSetI64Be
+                        | Builtin::BytesBuilderPush
+                        | Builtin::BytesBuilderPushBytes
+                        | Builtin::BytesBuilderPushI32Le
+                        | Builtin::BytesBuilderPushI32Be
+                        | Builtin::BytesBuilderPushI64Le
+                        | Builtin::BytesBuilderPushI64Be
+                        | Builtin::BytesBuilderFreeze
+                ) {
+                    self.uses_bytes_builder = true;
                 }
                 Ok(LoweredExpr {
                     kind: LoweredExprKind::BuiltinOp {

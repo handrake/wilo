@@ -12,6 +12,8 @@ impl<'a> WatEmitter<'a> {
         // recursion across ADTs, records, tuples, arrays, strings, and closures validates.
         let has_types = !self.module.closure_sigs.is_empty()
             || self.module.uses_strings
+            || self.module.uses_bytes
+            || self.module.uses_bytes_builder
             || self.module.uses_unit_array
             || !self.module.arrays.is_empty()
             || !self.module.tuples.is_empty()
@@ -46,6 +48,18 @@ impl<'a> WatEmitter<'a> {
             // 1b. Built-in UTF-8 string array type
             if self.module.uses_strings {
                 writeln!(self.out, "    (type $str (array (mut i8)))").unwrap();
+            }
+
+            // 1b'. Built-in `bytes` and `bytes-builder` types
+            if self.module.uses_bytes || self.module.uses_bytes_builder {
+                writeln!(self.out, "    (type $bytes (array (mut i8)))").unwrap();
+            }
+            if self.module.uses_bytes_builder {
+                writeln!(
+                    self.out,
+                    "    (type $bytes_builder (struct (field $buf (mut (ref null $bytes))) (field $len (mut i32)) (field $frozen (mut i32))))"
+                )
+                .unwrap();
             }
 
             // 1c. Monomorphized array types
@@ -166,6 +180,8 @@ pub(super) fn format_heap_type(ty: WasmValType) -> String {
         WasmValType::AdtRef(AdtId(id)) => format!("$adt_{id}"),
         WasmValType::AdtVariantRef(AdtId(id), v) => format!("$adt_{id}_v{v}"),
         WasmValType::StrRef => "$str".into(),
+        WasmValType::BytesRef => "$bytes".into(),
+        WasmValType::BytesBuilderRef => "$bytes_builder".into(),
         WasmValType::ArrayRef(ArrayId(id)) => format!("$arr_{id}"),
         WasmValType::UnitArrayRef => "$arr_unit".into(),
         _ => unreachable!("non-GC type `{ty:?}` has no heap type"),
@@ -184,6 +200,8 @@ pub(super) fn format_val_type(ty: WasmValType) -> String {
         WasmValType::AdtRef(AdtId(id)) => format!("(ref $adt_{id})"),
         WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref $adt_{id}_v{v})"),
         WasmValType::StrRef => "(ref $str)".into(),
+        WasmValType::BytesRef => "(ref $bytes)".into(),
+        WasmValType::BytesBuilderRef => "(ref $bytes_builder)".into(),
         WasmValType::ArrayRef(ArrayId(id)) => format!("(ref $arr_{id})"),
         WasmValType::UnitArrayRef => "(ref $arr_unit)".into(),
     }
@@ -201,6 +219,8 @@ pub(super) fn format_local_type(ty: WasmValType) -> String {
         WasmValType::AdtRef(AdtId(id)) => format!("(ref null $adt_{id})"),
         WasmValType::AdtVariantRef(AdtId(id), v) => format!("(ref null $adt_{id}_v{v})"),
         WasmValType::StrRef => "(ref null $str)".into(),
+        WasmValType::BytesRef => "(ref null $bytes)".into(),
+        WasmValType::BytesBuilderRef => "(ref null $bytes_builder)".into(),
         WasmValType::ArrayRef(ArrayId(id)) => format!("(ref null $arr_{id})"),
         WasmValType::UnitArrayRef => "(ref null $arr_unit)".into(),
     }

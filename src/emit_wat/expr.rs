@@ -630,6 +630,117 @@ impl<'a> WatEmitter<'a> {
                 let op = if in_tail { "return_call" } else { "call" };
                 writeln!(self.out, "{op} $println").unwrap();
             }
+            Builtin::BytesEmpty => {
+                self.indent(indent);
+                self.out.push_str("i32.const 0\n");
+                self.indent(indent);
+                self.out.push_str("array.new_default $bytes\n");
+            }
+            Builtin::BytesLen => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("array.len\n");
+                self.indent(indent);
+                self.out.push_str("i64.extend_i32_u\n");
+            }
+            Builtin::BytesGet
+            | Builtin::BytesGetI32Le
+            | Builtin::BytesGetI32Be
+            | Builtin::BytesGetI64Le
+            | Builtin::BytesGetI64Be
+            | Builtin::BytesSlice
+            | Builtin::BytesConcat
+            | Builtin::BytesFromStr
+            | Builtin::BytesValidUtf8
+            | Builtin::BytesToStr
+            | Builtin::BytesBuilderNew
+            | Builtin::BytesBuilderWithCapacity
+            | Builtin::BytesBuilderZeroed
+            | Builtin::BytesBuilderLen
+            | Builtin::BytesBuilderGet
+            | Builtin::BytesBuilderSet
+            | Builtin::BytesBuilderSetI32Le
+            | Builtin::BytesBuilderSetI32Be
+            | Builtin::BytesBuilderSetI64Le
+            | Builtin::BytesBuilderSetI64Be
+            | Builtin::BytesBuilderPush
+            | Builtin::BytesBuilderPushBytes
+            | Builtin::BytesBuilderPushI32Le
+            | Builtin::BytesBuilderPushI32Be
+            | Builtin::BytesBuilderPushI64Le
+            | Builtin::BytesBuilderPushI64Be
+            | Builtin::BytesBuilderFreeze => {
+                for arg in args {
+                    self.emit_expr(arg, false, nullable_locals, indent);
+                }
+                let helper = match builtin {
+                    Builtin::BytesGet => "$bytes_get",
+                    Builtin::BytesGetI32Le => "$bytes_get_i32_le",
+                    Builtin::BytesGetI32Be => "$bytes_get_i32_be",
+                    Builtin::BytesGetI64Le => "$bytes_get_i64_le",
+                    Builtin::BytesGetI64Be => "$bytes_get_i64_be",
+                    Builtin::BytesSlice => "$bytes_slice",
+                    Builtin::BytesConcat => "$bytes_concat",
+                    Builtin::BytesFromStr => "$bytes_from_str",
+                    Builtin::BytesValidUtf8 => "$bytes_valid_utf8",
+                    Builtin::BytesToStr => "$bytes_to_str",
+                    Builtin::BytesBuilderNew => "$bytes_builder_new",
+                    Builtin::BytesBuilderWithCapacity => "$bytes_builder_with_capacity",
+                    Builtin::BytesBuilderZeroed => "$bytes_builder_zeroed",
+                    Builtin::BytesBuilderLen => "$bytes_builder_len",
+                    Builtin::BytesBuilderGet => "$bytes_builder_get",
+                    Builtin::BytesBuilderSet => "$bytes_builder_set",
+                    Builtin::BytesBuilderSetI32Le => "$bytes_builder_set_i32_le",
+                    Builtin::BytesBuilderSetI32Be => "$bytes_builder_set_i32_be",
+                    Builtin::BytesBuilderSetI64Le => "$bytes_builder_set_i64_le",
+                    Builtin::BytesBuilderSetI64Be => "$bytes_builder_set_i64_be",
+                    Builtin::BytesBuilderPush => "$bytes_builder_push",
+                    Builtin::BytesBuilderPushBytes => "$bytes_builder_push_bytes",
+                    Builtin::BytesBuilderPushI32Le => "$bytes_builder_push_i32_le",
+                    Builtin::BytesBuilderPushI32Be => "$bytes_builder_push_i32_be",
+                    Builtin::BytesBuilderPushI64Le => "$bytes_builder_push_i64_le",
+                    Builtin::BytesBuilderPushI64Be => "$bytes_builder_push_i64_be",
+                    Builtin::BytesBuilderFreeze => "$bytes_builder_freeze",
+                    _ => unreachable!(),
+                };
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} {helper}").unwrap();
+            }
+            Builtin::Eq if *operand_ty == ConcreteType::Bytes => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                let op = if in_tail { "return_call" } else { "call" };
+                writeln!(self.out, "{op} $bytes_eq").unwrap();
+            }
+            Builtin::Ne if *operand_ty == ConcreteType::Bytes => {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("call $bytes_eq\n");
+                self.indent(indent);
+                self.out.push_str("i32.eqz\n");
+            }
+            Builtin::Lt | Builtin::Le | Builtin::Gt | Builtin::Ge
+                if *operand_ty == ConcreteType::Bytes =>
+            {
+                self.emit_expr(&args[0], false, nullable_locals, indent);
+                self.emit_expr(&args[1], false, nullable_locals, indent);
+                self.indent(indent);
+                self.out.push_str("call $bytes_cmp\n");
+                self.indent(indent);
+                self.out.push_str("i32.const 0\n");
+                self.indent(indent);
+                let cmp = match builtin {
+                    Builtin::Lt => "i32.lt_s",
+                    Builtin::Le => "i32.le_s",
+                    Builtin::Gt => "i32.gt_s",
+                    Builtin::Ge => "i32.ge_s",
+                    _ => unreachable!(),
+                };
+                writeln!(self.out, "{cmp}").unwrap();
+            }
             Builtin::Eq if *operand_ty == ConcreteType::Str => {
                 self.emit_expr(&args[0], false, nullable_locals, indent);
                 self.emit_expr(&args[1], false, nullable_locals, indent);
