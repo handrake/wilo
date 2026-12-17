@@ -1,6 +1,6 @@
 # RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-18
 - **Depends on:** RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-4 (`docs/rfcs/rfc-4.md`), RFC-5 (`docs/rfcs/rfc-5.md`), RFC-6 (`docs/rfcs/rfc-6.md`), RFC-8 (`docs/rfcs/rfc-8.md`)
 - **Target:** Minimal compiler extension (`Constraint::HASH`, `hash`, `array-insert`, `array-remove`) plus a pure-Wilo persistent 32-way HAMT `std/hashmap.wilo`
