@@ -31,8 +31,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install Wasmtime
+        env:
+          WASMTIME_VERSION: v51.0.1
         run: |
-          curl https://wasmtime.dev/install.sh -sSf | bash
+          set -euo pipefail
+          archive="wasmtime-${WASMTIME_VERSION}-x86_64-linux"
+          url="https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/${archive}.tar.xz"
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 2 "$url" | tar -xJ -C "$tmp"
+          mkdir -p "$HOME/.wasmtime/bin"
+          mv "${tmp}/${archive}/wasmtime" "$HOME/.wasmtime/bin/wasmtime"
+          rm -rf "$tmp"
           echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
 
       - name: Verify Wasmtime installation
