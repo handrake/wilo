@@ -1,0 +1,22 @@
+;; Run with: wilo run std/option.wilo std/result.wilo std/ordmap.wilo examples/ordmap.wilo
+
+(defn parse-port [^str name]
+  (if (= name "http")
+    (Ok 80)
+    (Err (str-concat "unknown service: " name))))
+
+(defn main []
+  (assert (= (result-unwrap-or (result-map (fn [p] (+ p 8000)) (parse-port "http")) 0) 8080))
+  (assert (result-err? (parse-port "ftp")))
+  (let [m0 (ordmap "b" 2 "a" 1 "d" 4 "c" 3)
+        m1 (ordmap-set m0 "b" 20)
+        m2 (ordmap-remove m1 "c")
+        range-sum (ordmap-fold-range (fn [acc _ v] (+ acc v)) 0 m0 (Some "b") (Some "d"))]
+    ;; Persistent snapshot m0 is untouched
+    (assert (= (option-unwrap-or (ordmap-get m0 "b") -1) 2))
+    (assert (= (option-unwrap-or (ordmap-get m1 "b") -1) 20))
+    (assert (= (ordmap-len m2) 3))
+    (assert (not (ordmap-contains? m2 "c")))
+    ;; "b"(2) + "c"(3) + "d"(4) = 9
+    (assert (= range-sum 9))
+    (println "RFC7_OK")))
