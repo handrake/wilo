@@ -719,3 +719,166 @@ fn rfc8_bytes_without_strings_runs_in_wasmtime() {
         assert_eq!(stdout, "8");
     }
 }
+
+#[test]
+fn rfc11_hash_determinism_wrappers_and_unit_side_effects() {
+    let src = r#"
+        (defn apply1 [f x] (f x))
+        (defn tail-hash [x] (hash x))
+
+        (defn main []
+          ;; Determinism & tail calls across all 7 Hash types
+          (assert (= (hash 42) (hash 42)))
+          (assert (= (hash 42) (tail-hash 42)))
+          (assert (!= (hash 0) (hash 1)))
+          (assert (!= (hash 1) (hash 2)))
+          (assert (= (hash -7i32) (hash -7i32)))
+          (assert (= (hash -7i32) (tail-hash -7i32)))
+          (assert (!= (hash 0i32) (hash 1i32)))
+          (assert (= (hash true) (hash true)))
+          (assert (!= (hash true) (hash false)))
+          (assert (= (hash \a) (hash \a)))
+          (assert (!= (hash \a) (hash \b)))
+          (assert (= (hash "hello") (hash (str-concat "hel" "lo"))))
+          (assert (= (hash "hello") (tail-hash "hello")))
+          (assert (!= (hash "abc") (hash "abd")))
+          (assert (= (hash (bytes-from-str "xyz")) (hash (bytes-from-str "xyz"))))
+          (assert (= (hash (bytes-empty)) (hash (bytes-from-str ""))))
+          (assert (!= (hash (bytes-from-str "a")) (hash (bytes-from-str "b"))))
+          ;; Equal byte payloads produce equal hash for str vs bytes (same FNV-1a + SplitMix64)
+          (assert (= (hash "abc") (hash (bytes-from-str "abc"))))
+
+          ;; First-class wrapper usage
+          (assert (= (apply1 hash 123) (hash 123)))
+          (assert (= (apply1 hash 123i32) (hash 123i32)))
+          (assert (= (apply1 hash true) (hash true)))
+          (assert (= (apply1 hash \Z) (hash \Z)))
+          (assert (= (apply1 hash "wilo") (hash "wilo")))
+          (assert (= (apply1 hash (bytes-from-str "wilo")) (hash (bytes-from-str "wilo"))))
+          (assert (= (apply1 hash (print-char \W)) 0))
+
+          ;; Unit preserves side-effect evaluation order
+          (let [h (hash (do (print-char \U) nil))]
+            (assert (= h 0)))
+          (println "HASH_OK"))
+    "#;
+    let wat = compile_to_wat(src).expect("compile hash runtime");
+    assert!(wat.contains("wrap_builtin_hash__i64"));
+    assert!(wat.contains("wrap_builtin_hash__str"));
+    assert!(wat.contains("wrap_builtin_hash__unit"));
+    assert!(wat.contains("return_call $hash_i64"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "WUHASH_OK\n");
+    }
+}
+
+#[test]
+fn rfc11_array_insert_and_remove_runtime_and_traps() {
+    let src = r#"
+        (defn apply2 [f a b] (f a b))
+        (defn apply3 [f a b c] (f a b c))
+
+        (defn main []
+          ;; Insert on empty, start, middle, end (primitive i64)
+          (let [e (as (array i64) (array))
+                a1 (array-insert e 0 20)
+                a2 (array-insert a1 0 10)
+                a3 (array-insert a2 2 40)
+                a4 (array-insert a3 2 30)]
+            (assert (= (array-len e) 0))
+            (assert (= (array-len a1) 1))
+            (assert (= (array-get a1 0) 20))
+            (assert (= (array-len a4) 4))
+            (assert (= (array-get a4 0) 10))
+            (assert (= (array-get a4 1) 20))
+            (assert (= (array-get a4 2) 30))
+            (assert (= (array-get a4 3) 40))
+            ;; Original a2 untouched
+            (assert (= (array-len a2) 2))
+            (assert (= (array-get a2 1) 20))
+            ;; Remove middle, start, end, singleton
+            (let [r1 (array-remove a4 1)
+                  r2 (array-remove r1 0)
+                  r3 (array-remove r2 1)
+                  r4 (array-remove r3 0)]
+              (assert (= (array-len r1) 3))
+              (assert (= (array-get r1 0) 10))
+              (assert (= (array-get r1 1) 30))
+              (assert (= (array-get r1 2) 40))
+              (assert (= (array-len r2) 2))
+              (assert (= (array-get r2 0) 30))
+              (assert (= (array-len r3) 1))
+              (assert (= (array-get r3 0) 30))
+              (assert (= (array-len r4) 0))
+              ;; Original a4 untouched
+              (assert (= (array-len a4) 4))))
+
+          ;; GC reference array (str)
+          (let [s0 (array "b" "d")
+                s1 (array-insert s0 0 "a")
+                s2 (array-insert s1 2 "c")
+                s3 (array-remove s2 1)]
+            (assert (= (array-get s2 0) "a"))
+            (assert (= (array-get s2 1) "b"))
+            (assert (= (array-get s2 2) "c"))
+            (assert (= (array-get s2 3) "d"))
+            (assert (= (array-len s3) 3))
+            (assert (= (array-get s3 0) "a"))
+            (assert (= (array-get s3 1) "c"))
+            (assert (= (array-get s3 2) "d")))
+
+          ;; First-class wrappers
+          (let [w1 (apply3 array-insert (array 1 3) 1 2)
+                w2 (apply2 array-remove w1 0)]
+            (assert (= (array-len w2) 2))
+            (assert (= (array-get w2 0) 2))
+            (assert (= (array-get w2 1) 3)))
+
+          ;; Unit arrays preserve side effects and lengths
+          (let [u0 (as (array unit) (array))
+                u1 (array-insert u0 0 (print-char \A))
+                u2 (array-insert u1 1 (print-char \B))
+                u3 (array-remove u2 0)]
+            (assert (= (array-len u0) 0))
+            (assert (= (array-len u1) 1))
+            (assert (= (array-len u2) 2))
+            (assert (= (array-len u3) 1)))
+
+          (println "ARR11_OK"))
+    "#;
+    let wat = compile_to_wat(src).expect("compile array insert/remove");
+    assert!(wat.contains("wrap_builtin_array_insert__i64"));
+    assert!(wat.contains("wrap_builtin_array_remove__i64"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "ABARR11_OK\n");
+    }
+
+    let trap_cases = [
+        "(defn main [] (let [_ (array-insert (array 1 2) -1 0)] nil))",
+        "(defn main [] (let [_ (array-insert (array 1 2) 3 0)] nil))",
+        "(defn main [] (let [_ (array-insert (as (array i64) (array)) 1 0)] nil))",
+        "(defn main [] (let [_ (array-insert (array 1 2) 9223372036854775807 0)] nil))",
+        "(defn main [] (let [_ (array-remove (array 1 2) -1)] nil))",
+        "(defn main [] (let [_ (array-remove (array 1 2) 2)] nil))",
+        "(defn main [] (let [_ (array-remove (as (array i64) (array)) 0)] nil))",
+        "(defn main [] (let [_ (array-remove (array 1 2) 9223372036854775807)] nil))",
+        "(defn main [] (let [_ (array-insert (array nil) -1 nil)] nil))",
+        "(defn main [] (let [_ (array-insert (array nil) 2 nil)] nil))",
+        "(defn main [] (let [_ (array-remove (array nil) 1)] nil))",
+        "(defn main [] (let [_ (array-remove (as (array unit) (array)) 0)] nil))",
+    ];
+    for case in trap_cases {
+        let twat = compile_to_wat(case).unwrap_or_else(|e| panic!("failed to compile {case}: {e}"));
+        if let Some(out) = run_wat_output_if_wasmtime(&twat) {
+            assert!(
+                !out.status.success(),
+                "expected bounds trap for `{case}`, but it succeeded"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("unreachable"),
+                "expected unreachable trap for `{case}`, got:\n{stderr}"
+            );
+        }
+    }
+}

@@ -78,6 +78,17 @@ impl<'a> WatEmitter<'a> {
             self.emit_bytes_builder_helpers();
         }
 
+        // 4b''. Optional hash runtime helpers
+        if self.module.uses_hash_i64 || self.module.uses_hash_str || self.module.uses_hash_bytes {
+            self.emit_hash_i64_helper();
+        }
+        if self.module.uses_hash_str {
+            self.emit_hash_str_helper();
+        }
+        if self.module.uses_hash_bytes {
+            self.emit_hash_bytes_helper();
+        }
+
         // 4c. Monomorphized array runtime helpers
         for helper in &self.module.array_helpers {
             self.emit_array_helper(*helper);

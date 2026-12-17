@@ -1,0 +1,54 @@
+;; depends: std/option.wilo std/hashmap.wilo
+;; Microbenchmark: persistent HAMT HashMap insert, get, fold, overwrite, and remove
+
+(defn build-map [^i64 n]
+  (letrec [loop (fn [^i64 i acc]
+                  (if (= i n)
+                    acc
+                    ;; 1103 is coprime to 2000, visiting all keys in pseudo-random order
+                    (let [k (% (* i 1103) n)]
+                      (loop (+ i 1) (hashmap-set acc k k)))))]
+    (loop 0 (hashmap-empty))))
+
+(defn lookup-sum [m ^i64 n] -> i64
+  (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                  (if (= i n)
+                    acc
+                    (loop (+ i 1) (+ acc (option-unwrap-or (hashmap-get m i) -1)))))]
+    (loop 0 0)))
+
+(defn inc-prefix [m ^i64 k]
+  (letrec [loop (fn [^i64 i cur]
+                  (if (= i k)
+                    cur
+                    (loop (+ i 1) (hashmap-set cur i (+ i 1)))))]
+    (loop 0 m)))
+
+(defn remove-all [m ^i64 n]
+  (letrec [loop (fn [^i64 i cur]
+                  (if (= i n)
+                    cur
+                    (let [k (% (* i 1103) n)]
+                      (loop (+ i 1) (hashmap-remove cur k)))))]
+    (loop 0 m)))
+
+(defn main []
+  (bench-run "micro/hashmap_ops"
+    (fn []
+      (let [n 2000
+            m0 (build-map n)
+            s0 (lookup-sum m0 n)
+            f0 (hashmap-fold (fn [^i64 acc _ ^i64 v] (+ acc v)) 0 m0)
+            m1 (inc-prefix m0 500)
+            f1 (hashmap-fold (fn [^i64 acc _ ^i64 v] (+ acc v)) 0 m1)
+            empty (remove-all m1 n)]
+        ;; 2000 * 1999 / 2 = 1999000
+        (assert (= s0 1999000))
+        (assert (= f0 1999000))
+        ;; 1999000 + 500 = 1999500
+        (assert (= f1 1999500))
+        ;; Original snapshot m0 remains intact
+        (assert (= (hashmap-len m0) 2000))
+        (assert (= (option-unwrap-or (hashmap-get m0 0) -1) 0))
+        (assert (hashmap-empty? empty))
+        (assert (= (hashmap-len empty) 0))))))

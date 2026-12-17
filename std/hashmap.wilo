@@ -1,0 +1,273 @@
+;; Persistent 32-way Hash Array Mapped Trie (HAMT) map keyed by `Hash` (RFC-11).
+;; Requires std/option.wilo for Option, Some, None, and option-some?.
+
+;; Internal HAMT node representation (do not construct or match directly).
+(deftype HashNode [k v]
+  (HashEmpty)
+  (HashLeaf i64 k v)
+  (HashBitmap i32 (array (HashNode k v)))
+  (HashCollision i64 (array (tuple k v))))
+
+(defrecord HashMap [k v]
+  [^i64 len
+   ^(HashNode k v) root])
+
+;; --- Internal helpers (hashmap--*) ---
+
+(defn hashmap--slot [^i64 h ^i64 shift] -> i64
+  (bit-and (shr-u h shift) 31))
+
+(defn hashmap--bit [^i64 h ^i64 shift] -> i32
+  (shl 1i32 (i64->i32 (hashmap--slot h shift))))
+
+(defn hashmap--index [^i32 bitmap ^i32 bit] -> i64
+  (i32->i64-u (popcnt (bit-and bitmap (- bit 1i32)))))
+
+(defn hashmap--two [^i64 shift ^i64 h1 n1 ^i64 h2 n2]
+  (let [s1 (hashmap--slot h1 shift)
+        s2 (hashmap--slot h2 shift)
+        b1 (shl 1i32 (i64->i32 s1))]
+    (if (= s1 s2)
+      (HashBitmap b1 (array (hashmap--two (+ shift 5) h1 n1 h2 n2)))
+      (let [b2 (shl 1i32 (i64->i32 s2))
+            children (if (< s1 s2) (array n1 n2) (array n2 n1))]
+        (HashBitmap (bit-or b1 b2) children)))))
+
+(defn hashmap--collision-get [entries key ^i64 i ^i64 n]
+  (if (= i n)
+    (None)
+    (match (array-get entries i)
+      [(tuple ek ev)
+       (if (= ek key)
+         (Some ev)
+         (hashmap--collision-get entries key (+ i 1) n))])))
+
+(defn hashmap--collision-find [entries key ^i64 i ^i64 n] -> i64
+  (if (= i n)
+    -1
+    (match (array-get entries i)
+      [(tuple ek _)
+       (if (= ek key)
+         i
+         (hashmap--collision-find entries key (+ i 1) n))])))
+
+(defn hashmap--collision-set [^i64 ch entries key val]
+  (let [idx (hashmap--collision-find entries key 0 (array-len entries))]
+    (if (>= idx 0)
+      (tuple (HashCollision ch (array-set entries idx (tuple key val))) false)
+      (tuple (HashCollision ch (array-push entries (tuple key val))) true))))
+
+(defn hashmap--collision-remove [node ^i64 ch entries key]
+  (let [idx (hashmap--collision-find entries key 0 (array-len entries))]
+    (if (< idx 0)
+      (tuple node false)
+      (let [next (array-remove entries idx)
+            next-len (array-len next)]
+        (if (= next-len 0)
+          (tuple (HashEmpty) true)
+          (if (= next-len 1)
+            (match (array-get next 0)
+              [(tuple rk rv) (tuple (HashLeaf ch rk rv) true)])
+            (tuple (HashCollision ch next) true)))))))
+
+(defn hashmap--get [node ^i64 shift ^i64 h key]
+  (match node
+    [(HashEmpty) (None)]
+    [(HashLeaf lh lk lv)
+     (if (and (= lh h) (= lk key))
+       (Some lv)
+       (None))]
+    [(HashBitmap bitmap children)
+     (let [bit (hashmap--bit h shift)]
+       (if (= (bit-and bitmap bit) 0i32)
+         (None)
+         (hashmap--get (array-get children (hashmap--index bitmap bit)) (+ shift 5) h key)))]
+    [(HashCollision ch entries)
+     (if (= ch h)
+       (hashmap--collision-get entries key 0 (array-len entries))
+       (None))]))
+
+(defn hashmap--insert [node ^i64 shift ^i64 h key val]
+  (match node
+    [(HashEmpty)
+     (tuple (HashLeaf h key val) true)]
+    [(HashLeaf lh lk lv)
+     (if (= lh h)
+       (if (= lk key)
+         (tuple (HashLeaf h key val) false)
+         (tuple (HashCollision h (array (tuple lk lv) (tuple key val))) true))
+       (tuple (hashmap--two shift lh node h (HashLeaf h key val)) true))]
+    [(HashBitmap bitmap children)
+     (let [bit (hashmap--bit h shift)
+           idx (hashmap--index bitmap bit)]
+       (if (= (bit-and bitmap bit) 0i32)
+         (tuple (HashBitmap (bit-or bitmap bit)
+                            (array-insert children idx (HashLeaf h key val)))
+                true)
+         (match (hashmap--insert (array-get children idx) (+ shift 5) h key val)
+           [(tuple new-child inserted)
+            (tuple (HashBitmap bitmap (array-set children idx new-child)) inserted)])))]
+    [(HashCollision ch entries)
+     (if (= ch h)
+       (hashmap--collision-set ch entries key val)
+       (tuple (hashmap--two shift ch node h (HashLeaf h key val)) true))]))
+
+(defn hashmap--remove [node ^i64 shift ^i64 h key]
+  (match node
+    [(HashEmpty) (tuple (HashEmpty) false)]
+    [(HashLeaf lh lk _)
+     (if (and (= lh h) (= lk key))
+       (tuple (HashEmpty) true)
+       (tuple node false))]
+    [(HashBitmap bitmap children)
+     (let [bit (hashmap--bit h shift)]
+       (if (= (bit-and bitmap bit) 0i32)
+         (tuple node false)
+         (let [idx (hashmap--index bitmap bit)]
+           (match (hashmap--remove (array-get children idx) (+ shift 5) h key)
+             [(tuple new-child removed)
+              (if (not removed)
+                (tuple node false)
+                (match new-child
+                  [(HashEmpty)
+                   (let [next-bitmap (bit-xor bitmap bit)
+                         next-children (array-remove children idx)
+                         next-len (array-len next-children)]
+                     (if (= next-len 0)
+                       (tuple (HashEmpty) true)
+                       (if (= next-len 1)
+                         (let [only (array-get next-children 0)]
+                           (match only
+                             [(HashBitmap _ _)
+                              (tuple (HashBitmap next-bitmap next-children) true)]
+                             [_ (tuple only true)]))
+                         (tuple (HashBitmap next-bitmap next-children) true))))]
+                  [(HashBitmap _ _)
+                   (tuple (HashBitmap bitmap (array-set children idx new-child)) true)]
+                  [_
+                   (if (= (array-len children) 1)
+                     (tuple new-child true)
+                     (tuple (HashBitmap bitmap (array-set children idx new-child)) true))]))]))))]
+    [(HashCollision ch entries)
+     (if (= ch h)
+       (hashmap--collision-remove node ch entries key)
+       (tuple node false))]))
+
+(defn hashmap--fold-entries [f acc entries ^i64 i ^i64 n]
+  (if (= i n)
+    acc
+    (match (array-get entries i)
+      [(tuple k v)
+       (hashmap--fold-entries f (f acc k v) entries (+ i 1) n)])))
+
+(defn hashmap--fold-children [f acc children ^i64 i ^i64 n]
+  (if (= i n)
+    acc
+    (hashmap--fold-children f (hashmap--fold f acc (array-get children i)) children (+ i 1) n)))
+
+(defn hashmap--fold [f acc node]
+  (match node
+    [(HashEmpty) acc]
+    [(HashLeaf _ k v) (f acc k v)]
+    [(HashBitmap _ children)
+     (hashmap--fold-children f acc children 0 (array-len children))]
+    [(HashCollision _ entries)
+     (hashmap--fold-entries f acc entries 0 (array-len entries))]))
+
+(defn hashmap--map-values [f node]
+  (match node
+    [(HashEmpty) (HashEmpty)]
+    [(HashLeaf h k v) (HashLeaf h k (f k v))]
+    [(HashBitmap bitmap children)
+     (HashBitmap bitmap
+                 (array-init (array-len children)
+                             (fn [^i64 i]
+                               (hashmap--map-values f (array-get children i)))))]
+    [(HashCollision ch entries)
+     (HashCollision ch
+                    (array-init (array-len entries)
+                                (fn [^i64 i]
+                                  (match (array-get entries i)
+                                    [(tuple k v) (tuple k (f k v))]))))]))
+
+(defn hashmap--from-array-loop [acc arr ^i64 i ^i64 n]
+  (if (= i n)
+    acc
+    (match (array-get arr i)
+      [(tuple k v)
+       (hashmap--from-array-loop (hashmap-set acc k v) arr (+ i 1) n)])))
+
+(defn hashmap--to-array-range [children ^i64 lo ^i64 hi]
+  (let [count (- hi lo)]
+    (if (= count 0)
+      (array)
+      (if (= count 1)
+        (hashmap--to-array (array-get children lo))
+        (let [mid (+ lo (/ count 2))]
+          (array-concat (hashmap--to-array-range children lo mid)
+                        (hashmap--to-array-range children mid hi)))))))
+
+(defn hashmap--to-array [node]
+  (match node
+    [(HashEmpty) (array)]
+    [(HashLeaf _ k v) (array (tuple k v))]
+    [(HashBitmap _ children) (hashmap--to-array-range children 0 (array-len children))]
+    [(HashCollision _ entries) entries]))
+
+(defmacro hashmap--from
+  ([acc] acc)
+  ([acc k v rest ...] (hashmap--from (hashmap-set acc k v) rest ...)))
+
+;; --- Public API ---
+
+(defmacro hashmap [args ...]
+  (hashmap--from (hashmap-empty) args ...))
+
+(defn hashmap-empty []
+  (HashMap 0 (HashEmpty)))
+
+(defn hashmap-len [m]
+  (match m
+    [(HashMap len _) len]))
+
+(defn hashmap-empty? [m]
+  (match m
+    [(HashMap len _) (= len 0)]))
+
+(defn hashmap-get [m key]
+  (match m
+    [(HashMap _ root) (hashmap--get root 0 (hash key) key)]))
+
+(defn hashmap-contains? [m key]
+  (option-some? (hashmap-get m key)))
+
+(defn hashmap-set [m key val]
+  (match m
+    [(HashMap len root)
+     (match (hashmap--insert root 0 (hash key) key val)
+       [(tuple new-root inserted)
+        (HashMap (if inserted (+ len 1) len) new-root)])]))
+
+(defn hashmap-remove [m key]
+  (match m
+    [(HashMap len root)
+     (match (hashmap--remove root 0 (hash key) key)
+       [(tuple new-root removed)
+        (if removed
+          (HashMap (- len 1) new-root)
+          m)])]))
+
+(defn hashmap-fold [f init m]
+  (match m
+    [(HashMap _ root) (hashmap--fold f init root)]))
+
+(defn hashmap-map-values [f m]
+  (match m
+    [(HashMap len root) (HashMap len (hashmap--map-values f root))]))
+
+(defn hashmap-from-array [arr]
+  (hashmap--from-array-loop (hashmap-empty) arr 0 (array-len arr)))
+
+(defn hashmap-to-array [m]
+  (match m
+    [(HashMap _ root) (hashmap--to-array root)]))

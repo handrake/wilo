@@ -12,7 +12,7 @@ A Luau-inspired benchmark harness (`bench/bench.py` + `bench/bench_support.wilo`
 
 - `bench/tests/` — Classic Shootout & algorithmic workloads (`ack`, `binary_trees`, `fixpoint_fact`, `mandel`, `n_body`, `queen`, `spectral_norm`, `tictactoe`, `xxh64`)
 - `bench/gc/` — WasmGC allocation and collection stress tests (`tree_pruning`)
-- `bench/micro_tests/` — Targeted WasmGC & Wilo microbenchmarks (`tail_call_loop`, `closure_capture`, `adt_match_dispatch`, `str_ops`, `array_ops`, `vec_ops`, `ordmap_ops`)
+- `bench/micro_tests/` — Targeted WasmGC & Wilo microbenchmarks (`tail_call_loop`, `closure_capture`, `adt_match_dispatch`, `str_ops`, `array_ops`, `vec_ops`, `ordmap_ops`, `bytes_page`, `hashmap_ops`)
 
 ## Usage
 

@@ -157,6 +157,8 @@ pub(super) fn array_helper_name(helper: ArrayHelper) -> String {
         ArrayHelper::Slice(t) => format!("{}_slice", prefix(t)),
         ArrayHelper::Concat(t) => format!("{}_concat", prefix(t)),
         ArrayHelper::Push(t) => format!("{}_push", prefix(t)),
+        ArrayHelper::Insert(t) => format!("{}_insert", prefix(t)),
+        ArrayHelper::Remove(t) => format!("{}_remove", prefix(t)),
     }
 }
 

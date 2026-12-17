@@ -18,6 +18,7 @@ pub enum Builtin {
     Gt,
     Ge,
     Not,
+    Hash,
     PrintChar,
     PrintI64,
     ClockNs,
@@ -67,6 +68,8 @@ pub enum Builtin {
     ArraySlice,
     ArrayConcat,
     ArrayPush,
+    ArrayInsert,
+    ArrayRemove,
     // Numeric & character conversions
     I32ToI64,
     I32ToI64U,
@@ -122,6 +125,7 @@ impl Builtin {
             ">" => Some(Builtin::Gt),
             ">=" => Some(Builtin::Ge),
             "not" => Some(Builtin::Not),
+            "hash" => Some(Builtin::Hash),
             "print-char" => Some(Builtin::PrintChar),
             "print-i64" => Some(Builtin::PrintI64),
             "clock-ns" => Some(Builtin::ClockNs),
@@ -170,6 +174,8 @@ impl Builtin {
             "array-slice" => Some(Builtin::ArraySlice),
             "array-concat" => Some(Builtin::ArrayConcat),
             "array-push" => Some(Builtin::ArrayPush),
+            "array-insert" => Some(Builtin::ArrayInsert),
+            "array-remove" => Some(Builtin::ArrayRemove),
             "i32->i64" => Some(Builtin::I32ToI64),
             "i32->i64-u" => Some(Builtin::I32ToI64U),
             "i64->i32" => Some(Builtin::I64ToI32),
@@ -224,6 +230,7 @@ impl Builtin {
             Builtin::Gt => ">",
             Builtin::Ge => ">=",
             Builtin::Not => "not",
+            Builtin::Hash => "hash",
             Builtin::PrintChar => "print-char",
             Builtin::PrintI64 => "print-i64",
             Builtin::ClockNs => "clock-ns",
@@ -272,6 +279,8 @@ impl Builtin {
             Builtin::ArraySlice => "array-slice",
             Builtin::ArrayConcat => "array-concat",
             Builtin::ArrayPush => "array-push",
+            Builtin::ArrayInsert => "array-insert",
+            Builtin::ArrayRemove => "array-remove",
             Builtin::I32ToI64 => "i32->i64",
             Builtin::I32ToI64U => "i32->i64-u",
             Builtin::I64ToI32 => "i64->i32",
@@ -352,6 +361,11 @@ impl TypeChecker {
                 ),
                 vec![],
             ),
+            Builtin::Hash => {
+                let a = self.fresh_ty(Constraint::HASH);
+                let ty = Type::Func(vec![a.clone()], Box::new(Type::Prim(PrimType::I64)));
+                (ty, vec![a])
+            }
             Builtin::PrintChar => (
                 Type::Func(
                     vec![Type::Prim(PrimType::Char)],
@@ -633,6 +647,24 @@ impl TypeChecker {
                 let a = self.fresh_ty(Constraint::Any);
                 let arr_a = Type::Array(Box::new(a.clone()));
                 let ty = Type::Func(vec![arr_a.clone(), a.clone()], Box::new(arr_a));
+                (ty, vec![a])
+            }
+            Builtin::ArrayInsert => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(
+                    vec![arr_a.clone(), Type::Prim(PrimType::I64), a.clone()],
+                    Box::new(arr_a),
+                );
+                (ty, vec![a])
+            }
+            Builtin::ArrayRemove => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(
+                    vec![arr_a.clone(), Type::Prim(PrimType::I64)],
+                    Box::new(arr_a),
+                );
                 (ty, vec![a])
             }
             Builtin::I32ToI64 | Builtin::I32ToI64U => (
