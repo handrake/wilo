@@ -1,0 +1,20 @@
+;; Run with: wilo run std/option.wilo std/vec.wilo examples/vec.wilo
+
+(defn main []
+  (let [v0 (vec 10 20 30)
+        v1 (vec-push v0 40)
+        v2 (option-unwrap-or (vec-set v1 1 99) (vec-empty))
+        v3 (option-unwrap-or (vec-pop v2) (vec-empty))
+        sum (vec-fold (fn [acc x] (+ acc x)) 0 (vec-map (fn [x] (* x 2)) v3))]
+    ;; Original versions remain unchanged (structural sharing)
+    (assert (= (option-unwrap-or (vec-get v0 1) -1) 20))
+    (assert (= (vec-len v0) 3))
+    (assert (= (option-unwrap-or (vec-get v2 1) -1) 99))
+    (assert (= (option-unwrap-or (vec-peek v3) -1) 30))
+    ;; Out-of-bounds and empty operations return None
+    (assert (option-none? (vec-get v0 -1)))
+    (assert (option-none? (vec-get v0 3)))
+    (assert (option-none? (vec-pop (as (Vec i64) (vec-empty)))))
+    ;; (10 + 99 + 30) * 2 = 278
+    (assert (= sum 278))
+    (println "RFC6_OK")))

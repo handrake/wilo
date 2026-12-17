@@ -1,0 +1,50 @@
+;; depends: std/option.wilo std/vec.wilo
+;; Microbenchmark: persistent Vec push, indexed get, persistent set, and pop
+
+(defn build-vec [^i64 n]
+  (letrec [loop (fn [^i64 i acc]
+                  (if (= i n)
+                    acc
+                    (loop (+ i 1) (vec-push acc i))))]
+    (loop 0 (vec-empty))))
+
+(defn sum-vec [v ^i64 n] -> i64
+  (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                  (if (= i n)
+                    acc
+                    (let [x (option-unwrap-or (vec-get v i) -1)]
+                      (loop (+ i 1) (+ acc x)))))]
+    (loop 0 0)))
+
+(defn inc-prefix [v ^i64 k]
+  (letrec [loop (fn [^i64 i cur]
+                  (if (= i k)
+                    cur
+                    (let [next (option-unwrap-or (vec-set cur i (+ i 1)) cur)]
+                      (loop (+ i 1) next))))]
+    (loop 0 v)))
+
+(defn drain-vec [v]
+  (if (vec-empty? v)
+    v
+    (match (vec-pop v)
+      [(Some rest) (drain-vec rest)]
+      [(None) v])))
+
+(defn main []
+  (bench-run "micro/vec_ops"
+    (fn []
+      ;; 4096 elements crosses the shift = 5 -> 10 trie growth boundary (1056 -> 1057)
+      (let [n 4096
+            v (build-vec n)
+            s1 (sum-vec v n)
+            v2 (inc-prefix v 1024)
+            s2 (sum-vec v2 n)
+            empty (drain-vec v2)]
+        ;; 4096 * 4095 / 2 = 8386560
+        (assert (= s1 8386560))
+        (assert (= s2 8387584))
+        (assert (= (option-unwrap-or (vec-get v 1023) -1) 1023))
+        (assert (= (option-unwrap-or (vec-get v2 1023) -1) 1024))
+        (assert (vec-empty? empty))
+        (assert (option-none? (vec-pop empty)))))))
