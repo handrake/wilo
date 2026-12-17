@@ -307,18 +307,40 @@ fn rejects_overflowing_float_literals_and_patterns() {
     assert!(err.message.contains("out of range"));
 
     // f32 overflow (finite as f64, non-finite as f32) is rejected at lowering
-    for src in [
-        "(defn main [] (let [x 1e40f32] nil))",
-        "(defn main [] (let [x -1e40f32] nil))",
-        "(defn main [] (let [x (as f32 1e40)] nil))",
-        "(defn main [] (match 1.0f32 [1e40f32 nil] [_ nil]))",
+    for (src, expected_val) in [
+        ("(defn main [] (let [x 1e40f32] nil))", "`1e40`"),
+        ("(defn main [] (let [x -1e40f32] nil))", "`-1e40`"),
+        ("(defn main [] (let [x (as f32 1e40)] nil))", "`1e40`"),
+        (
+            "(defn main [] (let [x 3.4028236e38f32] nil))",
+            "`3.4028236e38`",
+        ),
+        (
+            "(defn main [] (let [x -3.4028236e38f32] nil))",
+            "`-3.4028236e38`",
+        ),
+        ("(defn main [] (let [x 1e308f32] nil))", "`1e308`"),
+        (
+            "(defn main [] (match 1.0f32 [1e40f32 nil] [_ nil]))",
+            "`1e40`",
+        ),
+        ("(defn main [] (match 1.0f32 [1e40 nil] [_ nil]))", "`1e40`"),
     ] {
         let err = compile_to_wat(src).unwrap_err();
         assert_eq!(err.stage, "lower", "src: {src}");
         assert!(
-            err.message.contains("out of range for `f32`"),
-            "src: {src}, got: {}",
+            err.message.contains("out of range for `f32`") && err.message.contains(expected_val),
+            "src: {src}, expected {expected_val}, got: {}",
             err.message
         );
+    }
+
+    // f32 finite boundary literals and patterns remain accepted
+    for src in [
+        "(defn main [] (let [x 3.4028235e38f32 y -3.4028235e38f32] nil))",
+        "(defn main [] (let [x 3.4028234663852886e38f32] nil))",
+        "(defn main [] (match 1.0f32 [3.4028235e38 nil] [_ nil]))",
+    ] {
+        compile_to_wat(src).unwrap_or_else(|err| panic!("src: {src}, unexpected error: {err}"));
     }
 }

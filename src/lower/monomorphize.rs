@@ -133,7 +133,7 @@ impl<'a> Lowerer<'a> {
                     if !val.is_finite() {
                         return Err(CompileError::new(
                             "lower",
-                            format!("float literal `{v}` out of range for `f32`"),
+                            format!("float literal `{v:?}` out of range for `f32`"),
                             expr.span,
                         ));
                     }
@@ -570,7 +570,7 @@ impl<'a> Lowerer<'a> {
                     if !val.is_finite() {
                         return Err(CompileError::new(
                             "lower",
-                            format!("float pattern `{v}` out of range for `f32`"),
+                            format!("float pattern `{v:?}` out of range for `f32`"),
                             pat.span,
                         ));
                     }
