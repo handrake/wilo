@@ -127,6 +127,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-8: `bytes` and Freeze-on-Exit `bytes-builder`](docs/rfcs/rfc-8.md) — Implemented
 - [RFC-9: Minimal WASI Preview 1 File I/O (`fs--*` & `std/fs.wilo`)](docs/rfcs/rfc-9.md) — Draft
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
+- [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Draft
 
 ## Contributing
 
