@@ -370,3 +370,121 @@ fn rejects_unreachable_redefinition_and_ambiguous_type() {
         );
     }
 }
+
+#[test]
+fn rejects_rfc8_bytes_type_errors_and_redefinitions() {
+    // bytes-builder does not implement Eq or Ord
+    for op in ["=", "!=", "<", "<=", ">", ">="] {
+        let src = format!(
+            "(defn main [] (let [a (bytes-builder-new) b (bytes-builder-new) _ ({op} a b)] nil))"
+        );
+        let err = compile_to_wat(&src).unwrap_err();
+        assert_eq!(err.stage, "type", "expected type error for `{op}`");
+    }
+
+    // Cannot mix bytes and str without explicit conversion
+    for src in [
+        r#"(defn main [] (let [_ (= (bytes-empty) "")] nil))"#,
+        r#"(defn main [] (let [_ (< (bytes-empty) "a")] nil))"#,
+        r#"(defn main [] (let [_ (str-len (bytes-empty))] nil))"#,
+        r#"(defn main [] (let [_ (bytes-len "")] nil))"#,
+        r#"(defn main [] (let [_ (bytes-concat (bytes-empty) "x")] nil))"#,
+        r#"(defn main [] (let [_ (bytes-builder-push-bytes (bytes-builder-new) "x")] nil))"#,
+        r#"(defn main [] (let [^bytes b "hi"] nil))"#,
+        r#"(defn main [] (let [^str s (bytes-empty)] nil))"#,
+    ] {
+        let err = compile_to_wat(src).unwrap_err();
+        assert_eq!(err.stage, "type", "expected type error for `{src}`");
+    }
+
+    // Cannot redefine built-in `bytes` / `bytes-builder` types
+    for ty in ["bytes", "bytes-builder"] {
+        let rec_src = format!("(defrecord {ty} [^i64 x]) (defn main [] nil)");
+        let err = compile_to_wat(&rec_src).unwrap_err();
+        assert_eq!(
+            err.stage, "type",
+            "expected type error for defrecord `{ty}`"
+        );
+        assert!(err.message.contains("cannot redefine built-in type"));
+
+        let adt_src = format!("(deftype {ty} (Mk)) (defn main [] nil)");
+        let err = compile_to_wat(&adt_src).unwrap_err();
+        assert_eq!(err.stage, "type", "expected type error for deftype `{ty}`");
+        assert!(err.message.contains("cannot redefine built-in type"));
+    }
+
+    // Cannot redefine any RFC-8 built-in via defn or defmacro
+    let builtins = [
+        "bytes-empty",
+        "bytes-len",
+        "bytes-get",
+        "bytes-get-i32-le",
+        "bytes-get-i32-be",
+        "bytes-get-i64-le",
+        "bytes-get-i64-be",
+        "bytes-slice",
+        "bytes-concat",
+        "bytes-from-str",
+        "bytes-valid-utf8?",
+        "bytes-to-str",
+        "bytes-builder-new",
+        "bytes-builder-with-capacity",
+        "bytes-builder-zeroed",
+        "bytes-builder-len",
+        "bytes-builder-get",
+        "bytes-builder-set",
+        "bytes-builder-set-i32-le",
+        "bytes-builder-set-i32-be",
+        "bytes-builder-set-i64-le",
+        "bytes-builder-set-i64-be",
+        "bytes-builder-push",
+        "bytes-builder-push-bytes",
+        "bytes-builder-push-i32-le",
+        "bytes-builder-push-i32-be",
+        "bytes-builder-push-i64-le",
+        "bytes-builder-push-i64-be",
+        "bytes-builder-freeze",
+    ];
+    for name in builtins {
+        let defn_src = format!("(defn {name} [x] x) (defn main [] nil)");
+        let err = compile_to_wat(&defn_src).unwrap_err();
+        assert_eq!(err.stage, "type", "expected type error for defn `{name}`");
+        assert!(
+            err.message.contains("cannot redefine built-in"),
+            "unexpected error for defn `{name}`: {}",
+            err.message
+        );
+
+        let macro_src = format!("(defmacro {name} [x] x) (defn main [] nil)");
+        let err = compile_to_wat(&macro_src).unwrap_err();
+        assert_eq!(err.stage, "macro", "expected macro error for `{name}`");
+        assert!(
+            err.message.contains("collides with built-in"),
+            "unexpected error for defmacro `{name}`: {}",
+            err.message
+        );
+    }
+
+    // Zero extra WAT when `bytes` and `bytes-builder` are unused
+    let plain_wat = compile_to_wat(r#"(defn main [] (println "hi"))"#).expect("compile plain");
+    assert!(!plain_wat.contains("$bytes"));
+    assert!(!plain_wat.contains("$bytes_builder"));
+
+    // Using only `bytes` emits `$bytes` without `$bytes_builder` or `$str`
+    let bytes_only_wat =
+        compile_to_wat("(defn main [] (print-i64 (bytes-len (bytes-empty))))").expect("compile");
+    assert!(bytes_only_wat.contains("(type $bytes (array (mut i8)))"));
+    assert!(!bytes_only_wat.contains("$bytes_builder"));
+    assert!(!bytes_only_wat.contains("$str"));
+    assert!(!bytes_only_wat.contains("$bytes_from_str"));
+    assert!(!bytes_only_wat.contains("$bytes_to_str"));
+
+    // Using only `bytes-builder` emits `$bytes` + `$bytes_builder` without `$str` or `$bytes_eq`
+    let builder_only_wat =
+        compile_to_wat("(defn main [] (print-i64 (bytes-builder-len (bytes-builder-new))))")
+            .expect("compile");
+    assert!(builder_only_wat.contains("(type $bytes (array (mut i8)))"));
+    assert!(builder_only_wat.contains("(type $bytes_builder"));
+    assert!(!builder_only_wat.contains("$str"));
+    assert!(!builder_only_wat.contains("$bytes_eq"));
+}

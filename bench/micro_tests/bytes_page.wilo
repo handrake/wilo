@@ -1,0 +1,49 @@
+;; Microbenchmark: 4 KiB page serialization with zero-copy freeze and Bloom-filter bit setting
+
+(defn bloom-set [^bytes-builder b ^i64 bit] -> unit
+  (let [byte-idx (shr-u bit 3)
+        mask (shl 1i32 (i64->i32 (bit-and bit 7)))
+        cur (bytes-builder-get b byte-idx)]
+    (bytes-builder-set b byte-idx (bit-or cur mask))))
+
+(defn bloom-has? [^bytes page ^i64 bit] -> bool
+  (let [byte-idx (shr-u bit 3)
+        mask (shl 1i32 (i64->i32 (bit-and bit 7)))]
+    (!= (bit-and (bytes-get page byte-idx) mask) 0i32)))
+
+(defn build-page [^i64 page-id] -> bytes
+  (let [b (bytes-builder-zeroed 4096)]
+    (bytes-builder-set-i32-be b 0 1464421455i32) ;; "WILO"
+    (bytes-builder-set-i32-le b 4 1i32)          ;; version
+    (bytes-builder-set-i64-le b 8 page-id)
+    (letrec [fill (fn [^i64 i] -> unit
+                    (if (= i 128)
+                      nil
+                      (do
+                        (bytes-builder-set-i64-le b (+ 16 (* i 8)) (+ (* page-id 131) i))
+                        (bloom-set b (+ 16384 (bit-and (* (+ i page-id) 2654435761) 16383)))
+                        (fill (+ i 1)))))]
+      (fill 0))
+    (bytes-builder-freeze b)))
+
+(defn verify-page [^bytes page ^i64 page-id] -> i64
+  (assert (= (bytes-len page) 4096))
+  (assert (= (bytes-get-i32-be page 0) 1464421455i32))
+  (assert (= (bytes-get-i64-le page 8) page-id))
+  (letrec [scan (fn [^i64 i ^i64 acc] -> i64
+                  (if (= i 128)
+                    acc
+                    (let [v (bytes-get-i64-le page (+ 16 (* i 8)))
+                          hit (if (bloom-has? page (+ 16384 (bit-and (* (+ i page-id) 2654435761) 16383))) 1 0)]
+                      (scan (+ i 1) (+ acc (+ v hit))))))]
+    (scan 0 0)))
+
+(defn main []
+  (bench-run "micro/bytes_page"
+    (fn []
+      (letrec [loop (fn [^i64 k ^i64 acc] -> i64
+                      (if (= k 0)
+                        acc
+                        (let [p (build-page k)]
+                          (loop (- k 1) (bit-xor acc (verify-page p k))))))]
+        (assert (!= (loop 500 0) 0))))))

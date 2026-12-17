@@ -5,22 +5,24 @@ use crate::ast::PrimType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeVarId(pub usize);
 
-const BIT_I32: u8 = 1 << 0;
-const BIT_I64: u8 = 1 << 1;
-const BIT_F32: u8 = 1 << 2;
-const BIT_F64: u8 = 1 << 3;
-const BIT_BOOL: u8 = 1 << 4;
-const BIT_CHAR: u8 = 1 << 5;
-const BIT_UNIT: u8 = 1 << 6;
-const BIT_STR: u8 = 1 << 7;
+const BIT_I32: u16 = 1 << 0;
+const BIT_I64: u16 = 1 << 1;
+const BIT_F32: u16 = 1 << 2;
+const BIT_F64: u16 = 1 << 3;
+const BIT_BOOL: u16 = 1 << 4;
+const BIT_CHAR: u16 = 1 << 5;
+const BIT_UNIT: u16 = 1 << 6;
+const BIT_STR: u16 = 1 << 7;
+const BIT_BYTES: u16 = 1 << 8;
+const BIT_BYTES_BUILDER: u16 = 1 << 9;
 
-const MASK_INT: u8 = BIT_I32 | BIT_I64;
-const MASK_FLOAT: u8 = BIT_F32 | BIT_F64;
-const MASK_NUM: u8 = MASK_INT | MASK_FLOAT;
-const MASK_ORD: u8 = MASK_NUM | BIT_CHAR | BIT_STR;
-const MASK_EQ: u8 = MASK_ORD | BIT_BOOL | BIT_UNIT;
+const MASK_INT: u16 = BIT_I32 | BIT_I64;
+const MASK_FLOAT: u16 = BIT_F32 | BIT_F64;
+const MASK_NUM: u16 = MASK_INT | MASK_FLOAT;
+const MASK_ORD: u16 = MASK_NUM | BIT_CHAR | BIT_STR | BIT_BYTES;
+const MASK_EQ: u16 = MASK_ORD | BIT_BOOL | BIT_UNIT;
 
-fn prim_bit(p: PrimType) -> u8 {
+fn prim_bit(p: PrimType) -> u16 {
     match p {
         PrimType::I32 => BIT_I32,
         PrimType::I64 => BIT_I64,
@@ -30,13 +32,15 @@ fn prim_bit(p: PrimType) -> u8 {
         PrimType::Char => BIT_CHAR,
         PrimType::Unit => BIT_UNIT,
         PrimType::Str => BIT_STR,
+        PrimType::Bytes => BIT_BYTES,
+        PrimType::BytesBuilder => BIT_BYTES_BUILDER,
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Constraint {
     Any,
-    Prims(u8),
+    Prims(u16),
 }
 
 impl Constraint {
@@ -100,6 +104,12 @@ impl Constraint {
         if m == BIT_STR {
             return Some(PrimType::Str);
         }
+        if m == BIT_BYTES {
+            return Some(PrimType::Bytes);
+        }
+        if m == BIT_BYTES_BUILDER {
+            return Some(PrimType::BytesBuilder);
+        }
         if m == MASK_INT || m == MASK_NUM {
             return Some(PrimType::I64);
         }
@@ -130,6 +140,8 @@ impl fmt::Display for Constraint {
                     PrimType::Char,
                     PrimType::Unit,
                     PrimType::Str,
+                    PrimType::Bytes,
+                    PrimType::BytesBuilder,
                 ] {
                     if (m & prim_bit(p)) != 0 {
                         names.push(p.as_str());
@@ -205,6 +217,8 @@ pub enum ConcreteType {
     Char,
     Unit,
     Str,
+    Bytes,
+    BytesBuilder,
     Func(Vec<ConcreteType>, Box<ConcreteType>),
     Tuple(Vec<ConcreteType>),
     Array(Box<ConcreteType>),
@@ -222,6 +236,8 @@ impl ConcreteType {
             PrimType::Char => ConcreteType::Char,
             PrimType::Unit => ConcreteType::Unit,
             PrimType::Str => ConcreteType::Str,
+            PrimType::Bytes => ConcreteType::Bytes,
+            PrimType::BytesBuilder => ConcreteType::BytesBuilder,
         }
     }
 
@@ -239,6 +255,8 @@ impl ConcreteType {
             ConcreteType::Char => "char".into(),
             ConcreteType::Unit => "unit".into(),
             ConcreteType::Str => "str".into(),
+            ConcreteType::Bytes => "bytes".into(),
+            ConcreteType::BytesBuilder => "bytes_builder".into(),
             ConcreteType::Func(params, ret) => {
                 let mut s = String::from("fn_");
                 for (i, p) in params.iter().enumerate() {
@@ -309,6 +327,8 @@ impl fmt::Display for ConcreteType {
             ConcreteType::Char => write!(f, "char"),
             ConcreteType::Unit => write!(f, "unit"),
             ConcreteType::Str => write!(f, "str"),
+            ConcreteType::Bytes => write!(f, "bytes"),
+            ConcreteType::BytesBuilder => write!(f, "bytes-builder"),
             ConcreteType::Func(params, ret) => {
                 write!(f, "(fn [")?;
                 for (i, p) in params.iter().enumerate() {
@@ -384,6 +404,12 @@ mod tests {
         assert!(!Constraint::ORD.allows_prim(PrimType::Bool));
         assert!(Constraint::EQ.allows_prim(PrimType::Bool));
         assert!(Constraint::EQ.allows_prim(PrimType::Unit));
+        assert!(Constraint::ORD.allows_prim(PrimType::Bytes));
+        assert!(Constraint::EQ.allows_prim(PrimType::Bytes));
+        assert!(!Constraint::NUM.allows_prim(PrimType::Bytes));
+        assert!(Constraint::Any.allows_prim(PrimType::BytesBuilder));
+        assert!(!Constraint::EQ.allows_prim(PrimType::BytesBuilder));
+        assert!(!Constraint::ORD.allows_prim(PrimType::BytesBuilder));
         assert!(Constraint::Any.allows_non_prim());
         assert!(!Constraint::EQ.allows_non_prim());
 

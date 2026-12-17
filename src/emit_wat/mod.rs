@@ -67,6 +67,17 @@ impl<'a> WatEmitter<'a> {
             self.emit_string_helpers();
         }
 
+        // 4b'. Optional `bytes` and `bytes-builder` runtime helpers
+        if self.module.uses_bytes {
+            self.emit_bytes_helpers();
+        }
+        if self.module.uses_bytes && self.module.uses_strings {
+            self.emit_bytes_str_helpers();
+        }
+        if self.module.uses_bytes_builder {
+            self.emit_bytes_builder_helpers();
+        }
+
         // 4c. Monomorphized array runtime helpers
         for helper in &self.module.array_helpers {
             self.emit_array_helper(*helper);

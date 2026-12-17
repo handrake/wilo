@@ -300,6 +300,8 @@ impl Parser {
                     "char" => Some(PrimType::Char),
                     "unit" => Some(PrimType::Unit),
                     "str" => Some(PrimType::Str),
+                    "bytes" => Some(PrimType::Bytes),
+                    "bytes-builder" => Some(PrimType::BytesBuilder),
                     _ => None,
                 };
                 if let Some(p) = prim {

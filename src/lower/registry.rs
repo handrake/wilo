@@ -221,6 +221,14 @@ impl<'a> Lowerer<'a> {
                 self.uses_strings = true;
                 Ok(Some(WasmValType::StrRef))
             }
+            ConcreteType::Bytes => {
+                self.uses_bytes = true;
+                Ok(Some(WasmValType::BytesRef))
+            }
+            ConcreteType::BytesBuilder => {
+                self.uses_bytes_builder = true;
+                Ok(Some(WasmValType::BytesBuilderRef))
+            }
             ConcreteType::Array(elem) => match self.intern_array_target(elem)? {
                 ArrayTarget::Typed(aid) => Ok(Some(WasmValType::ArrayRef(aid))),
                 ArrayTarget::Unit => Ok(Some(WasmValType::UnitArrayRef)),

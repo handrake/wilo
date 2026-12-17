@@ -1,6 +1,6 @@
 # RFC-8: `bytes` and Freeze-on-Exit `bytes-builder`
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-18
 - **Depends on:** RFC-3 (`docs/rfcs/rfc-3.md`), RFC-5 (`docs/rfcs/rfc-5.md`)
 - **Target:** Two built-in monomorphic WasmGC primitive types (`bytes` and `bytes-builder`) with zero-copy `freeze` for in-place binary construction and `Eq`/`Ord` support on `bytes`

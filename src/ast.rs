@@ -10,6 +10,8 @@ pub enum PrimType {
     Char,
     Unit,
     Str,
+    Bytes,
+    BytesBuilder,
 }
 
 impl PrimType {
@@ -23,6 +25,8 @@ impl PrimType {
             PrimType::Char => "char",
             PrimType::Unit => "unit",
             PrimType::Str => "str",
+            PrimType::Bytes => "bytes",
+            PrimType::BytesBuilder => "bytes-builder",
         }
     }
 }
