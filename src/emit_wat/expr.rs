@@ -585,6 +585,10 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 self.out.push_str("end\n");
             }
+            Builtin::Unreachable => {
+                self.indent(indent);
+                self.out.push_str("unreachable\n");
+            }
             Builtin::StrLen => {
                 self.emit_expr(&args[0], false, nullable_locals, indent);
                 self.indent(indent);

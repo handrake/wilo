@@ -1,6 +1,6 @@
 # RFC-6: Persistent Vector (`std/vec.wilo`), `Option` (`std/option.wilo`), and `unreachable`
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-17
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-4 (`docs/rfcs/rfc-4.md`), RFC-5 (`docs/rfcs/rfc-5.md`)
 - **Target:** Pure-Wilo `std/` modules consumed via existing multi-file CLI compilation, plus one polymorphic `unreachable` built-in lowered directly to Wasm `unreachable`

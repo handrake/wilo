@@ -1,0 +1,30 @@
+;; Standard Option type and combinators (RFC-6).
+
+(deftype Option [a]
+  (None)
+  (Some a))
+
+(defn option-some? [opt]
+  (match opt
+    [(Some _) true]
+    [(None) false]))
+
+(defn option-none? [opt]
+  (match opt
+    [(None) true]
+    [(Some _) false]))
+
+(defn option-unwrap-or [opt default]
+  (match opt
+    [(Some x) x]
+    [(None) default]))
+
+(defn option-map [f opt]
+  (match opt
+    [(Some x) (Some (f x))]
+    [(None) (None)]))
+
+(defn option-and-then [f opt]
+  (match opt
+    [(Some x) (f x)]
+    [(None) (None)]))

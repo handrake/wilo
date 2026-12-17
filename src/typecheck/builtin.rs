@@ -22,6 +22,7 @@ pub enum Builtin {
     PrintI64,
     ClockNs,
     Assert,
+    Unreachable,
     StrLen,
     StrByteAt,
     StrConcat,
@@ -95,6 +96,7 @@ impl Builtin {
             "print-i64" => Some(Builtin::PrintI64),
             "clock-ns" => Some(Builtin::ClockNs),
             "assert" => Some(Builtin::Assert),
+            "unreachable" => Some(Builtin::Unreachable),
             "str-len" => Some(Builtin::StrLen),
             "str-byte-at" => Some(Builtin::StrByteAt),
             "str-concat" => Some(Builtin::StrConcat),
@@ -167,6 +169,7 @@ impl Builtin {
             Builtin::PrintI64 => "print-i64",
             Builtin::ClockNs => "clock-ns",
             Builtin::Assert => "assert",
+            Builtin::Unreachable => "unreachable",
             Builtin::StrLen => "str-len",
             Builtin::StrByteAt => "str-byte-at",
             Builtin::StrConcat => "str-concat",
@@ -286,6 +289,11 @@ impl TypeChecker {
                 ),
                 vec![],
             ),
+            Builtin::Unreachable => {
+                let a = self.fresh_ty(Constraint::Any);
+                let ty = Type::Func(vec![], Box::new(a.clone()));
+                (ty, vec![a])
+            }
             Builtin::StrLen => (
                 Type::Func(
                     vec![Type::Prim(PrimType::Str)],
