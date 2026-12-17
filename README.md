@@ -121,6 +121,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-3: Local Recursion (`letrec`), UTF-8 Strings (`str`), and Immutable Arrays (`(array T)`)](docs/rfcs/rfc-3.md) — Implemented
 - [RFC-4: Compile-Time Hygienic Macro Expansion (`defmacro`)](docs/rfcs/rfc-4.md) — Implemented
 - [RFC-5: Numeric Conversions, Wasm-Native Math, and Integer Bitwise Operations](docs/rfcs/rfc-5.md) — Implemented
+- [RFC-6: Persistent Vector (`std/vec.wilo`), `Option` (`std/option.wilo`), and `unreachable`](docs/rfcs/rfc-6.md) — Draft
 
 ## Contributing
 
