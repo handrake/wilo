@@ -123,6 +123,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-5: Numeric Conversions, Wasm-Native Math, and Integer Bitwise Operations](docs/rfcs/rfc-5.md) — Implemented
 - [RFC-6: Persistent Vector (`std/vec.wilo`), `Option` (`std/option.wilo`), and `unreachable`](docs/rfcs/rfc-6.md) — Draft
 - [RFC-7: `Result` (`std/result.wilo`) and Persistent `OrdMap` (`std/ordmap.wilo`)](docs/rfcs/rfc-7.md) — Draft
+- [RFC-8: `bytes` and Freeze-on-Exit `bytes-builder`](docs/rfcs/rfc-8.md) — Draft
 
 ## Contributing
 
