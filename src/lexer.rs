@@ -294,8 +294,17 @@ fn parse_int(s: &str, span: Span) -> Result<i128, CompileError> {
 }
 
 fn parse_float(s: &str, span: Span) -> Result<f64, CompileError> {
-    s.parse::<f64>()
-        .map_err(|_| CompileError::new("lex", format!("invalid float literal `{s}`"), span))
+    let val = s
+        .parse::<f64>()
+        .map_err(|_| CompileError::new("lex", format!("invalid float literal `{s}`"), span))?;
+    if !val.is_finite() {
+        return Err(CompileError::new(
+            "lex",
+            format!("float literal `{s}` out of range"),
+            span,
+        ));
+    }
+    Ok(val)
 }
 
 #[cfg(test)]
@@ -333,7 +342,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            kinds("1e-7 1e7 1e+7 -2.5E-4 1E20 1e-7f32 1e20f64"),
+            kinds(
+                "1e-7 1e7 1e+7 -2.5E-4 1E20 1e-7f32 1e20f64 1.7976931348623157e308 -1.7976931348623157e308"
+            ),
             vec![
                 Token::Float(1e-7, None),
                 Token::Float(1e7, None),
@@ -342,6 +353,8 @@ mod tests {
                 Token::Float(1e20, None),
                 Token::Float(1e-7, Some(FloatWidth::F32)),
                 Token::Float(1e20, Some(FloatWidth::F64)),
+                Token::Float(f64::MAX, None),
+                Token::Float(f64::MIN, None),
             ]
         );
     }
@@ -425,6 +438,16 @@ mod tests {
         let err = tokenize("1e1i64").unwrap_err();
         assert_eq!(err.stage, "lex");
         assert!(err.message.contains("invalid integer"));
+
+        for overflow in ["1e309", "-1e309", "1.0e309", "1e309f32", "1e309f64"] {
+            let err = tokenize(overflow).unwrap_err();
+            assert_eq!(err.stage, "lex", "src: {overflow}");
+            assert!(
+                err.message.contains("out of range"),
+                "src: {overflow}, got: {}",
+                err.message
+            );
+        }
     }
 
     #[test]
