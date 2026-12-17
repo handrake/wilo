@@ -4,8 +4,11 @@ use common::run_wat_if_wasmtime;
 use wilo::{compile_sources_to_wat, compile_to_wat, expand_sources_to_source};
 
 const STD_OPTION: &str = include_str!("../std/option.wilo");
+const STD_RESULT: &str = include_str!("../std/result.wilo");
 const STD_VEC: &str = include_str!("../std/vec.wilo");
+const STD_ORDMAP: &str = include_str!("../std/ordmap.wilo");
 const EXAMPLE_VEC: &str = include_str!("../examples/vec.wilo");
+const EXAMPLE_ORDMAP: &str = include_str!("../examples/ordmap.wilo");
 
 fn compile_with_std(app_src: &str) -> String {
     compile_sources_to_wat(&[
@@ -385,5 +388,277 @@ fn example_vec_runs() {
     let wat = compile_with_std(EXAMPLE_VEC);
     if let Some(stdout) = run_wat_if_wasmtime(&wat) {
         assert_eq!(stdout, "RFC6_OK\n");
+    }
+}
+
+fn compile_with_ordmap(app_src: &str) -> String {
+    compile_sources_to_wat(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/result.wilo", STD_RESULT),
+        ("std/ordmap.wilo", STD_ORDMAP),
+        ("app.wilo", app_src),
+    ])
+    .unwrap_or_else(|e| panic!("compile failed:\n{}", e.format()))
+}
+
+#[test]
+fn result_helpers_and_combinators() {
+    let src = r#"
+        (defn safe-div [^i64 a ^i64 b]
+          (if (= b 0) (Err "div0") (Ok (/ a b))))
+
+        (defn main []
+          (let [ok (as (Result i64 str) (Ok 21))
+                err (as (Result i64 str) (Err "bad"))]
+            (assert (result-ok? ok))
+            (assert (not (result-err? ok)))
+            (assert (result-err? err))
+            (assert (not (result-ok? err)))
+            (assert (= (result-unwrap-or ok 0) 21))
+            (assert (= (result-unwrap-or err 99) 99))
+            (assert (= (result-unwrap-or (result-map (fn [x] (* x 2)) ok) 0) 42))
+            (assert (= (option-unwrap-or (result-err (result-map (fn [x] (* x 2)) err)) "") "bad"))
+            (assert (= (result-unwrap-or (result-map-err (fn [e] (str-concat e "!")) ok) 0) 21))
+            (assert (= (option-unwrap-or (result-err (result-map-err (fn [e] (str-concat e "!")) err)) "") "bad!"))
+            (assert (= (result-unwrap-or (result-and-then (fn [x] (safe-div x 3)) ok) 0) 7))
+            (assert (= (option-unwrap-or (result-err (result-and-then (fn [x] (safe-div x 0)) ok)) "") "div0"))
+            (assert (= (option-unwrap-or (result-err (result-and-then (fn [x] (safe-div x 3)) err)) "") "bad"))
+            (assert (= (option-unwrap-or (result-ok ok) 0) 21))
+            (assert (option-none? (result-ok err)))
+            (assert (option-none? (result-err ok)))
+            (assert (= (option-unwrap-or (result-err err) "") "bad"))
+            ;; Unit payload
+            (let [ru (result-map (fn [_] (print-char \U)) (as (Result unit str) (Ok nil)))
+                  reu (result-map-err (fn [_] (print-char \F)) (as (Result i64 unit) (Err nil)))]
+              (assert (result-ok? ru))
+              (assert (result-err? reu)))
+            ;; Eager default evaluation
+            (assert (= (result-unwrap-or ok (do (print-char \E) 0)) 21))
+            (println "RES_OK")))
+    "#;
+    let wat = compile_sources_to_wat(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/result.wilo", STD_RESULT),
+        ("app.wilo", src),
+    ])
+    .unwrap_or_else(|e| panic!("compile failed:\n{}", e.format()));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "UFERES_OK\n");
+    }
+}
+
+#[test]
+fn ordmap_empty_single_rotations_and_invariants() {
+    let src = r#"
+        (defn assert-avl-node [node] -> i64
+          (match node
+            [(OrdEmpty) 0]
+            [(OrdBranch h k _ l r)
+             (let [hl (assert-avl-node l)
+                   hr (assert-avl-node r)
+                   bf (- hl hr)]
+               (assert (= h (+ 1 (max hl hr))))
+               (assert (and (>= bf -1) (<= bf 1)))
+               (match l
+                 [(OrdEmpty) nil]
+                 [(OrdBranch _ lk _ _ _) (assert (< lk k))])
+               (match r
+                 [(OrdEmpty) nil]
+                 [(OrdBranch _ rk _ _ _) (assert (< k rk))])
+               h)]))
+
+        (defn assert-avl [m ^i64 expected-len]
+          (assert (= (ordmap-len m) expected-len))
+          (assert (= (ordmap-empty? m) (= expected-len 0)))
+          (match m
+            [(OrdMap _ root) (let [_ (assert-avl-node root)] nil)])
+          ;; Strictly ascending order and exact node count
+          (let [res (ordmap-fold
+                      (fn [st k _]
+                        (match st
+                          [(tuple cnt has-prev prev)
+                           (if has-prev (assert (< prev k)) nil)
+                           (tuple (+ cnt 1) true k)]))
+                      (tuple 0 false 0)
+                      m)]
+            (match res
+              [(tuple cnt _ _) (assert (= cnt expected-len))])))
+
+        (defn insert-asc [^i64 i ^i64 n m]
+          (if (= i n) m (insert-asc (+ i 1) n (ordmap-set m i (* i 10)))))
+
+        (defn insert-desc [^i64 i m]
+          (if (< i 0) m (insert-desc (- i 1) (ordmap-set m i (* i 10)))))
+
+        (defn insert-prng [^i64 i ^i64 n m]
+          (if (= i n)
+            m
+            ;; 37 is coprime to 256
+            (let [k (% (* i 37) n)]
+              (insert-prng (+ i 1) n (ordmap-set m k (+ k 1))))))
+
+        (defn remove-every-other [^i64 i ^i64 n m]
+          (if (>= i n) m (remove-every-other (+ i 2) n (ordmap-remove m i))))
+
+        (defn remove-all [^i64 i ^i64 n m]
+          (if (= i n) m (remove-all (+ i 1) n (ordmap-remove m i))))
+
+        (defn main []
+          (let [e (as (OrdMap i64 i64) (ordmap-empty))]
+            (assert-avl e 0)
+            (assert (option-none? (ordmap-get e 1)))
+            (assert (not (ordmap-contains? e 1)))
+            (assert (option-none? (ordmap-min e)))
+            (assert (option-none? (ordmap-max e)))
+            (assert-avl (ordmap-remove e 99) 0)
+            ;; Single insert / overwrite / remove
+            (let [s1 (ordmap-set e 10 100)
+                  s2 (ordmap-set s1 10 200)
+                  s3 (ordmap-remove s2 10)]
+              (assert-avl s1 1)
+              (assert-avl s2 1)
+              (assert-avl s3 0)
+              (assert (= (option-unwrap-or (ordmap-get s1 10) -1) 100))
+              (assert (= (option-unwrap-or (ordmap-get s2 10) -1) 200))
+              (assert (= (get (option-unwrap-or (ordmap-min s2) (tuple -1 -1)) 0) 10))
+              (assert (= (get (option-unwrap-or (ordmap-max s2) (tuple -1 -1)) 1) 200)))
+            ;; All 4 AVL insert rotations: LL, RR, LR, RL
+            (let [ll (ordmap 3 3 2 2 1 1)
+                  rr (ordmap 1 1 2 2 3 3)
+                  lr (ordmap 3 3 1 1 2 2)
+                  rl (ordmap 1 1 3 3 2 2)]
+              (assert-avl ll 3)
+              (assert-avl rr 3)
+              (assert-avl lr 3)
+              (assert-avl rl 3))
+            ;; Delete rotations (LL, RR, LR, RL)
+            (assert-avl (ordmap-remove (ordmap 3 0 2 0 4 0 1 0) 4) 3)
+            (assert-avl (ordmap-remove (ordmap 2 0 1 0 3 0 4 0) 1) 3)
+            (assert-avl (ordmap-remove (ordmap 4 0 1 0 5 0 2 0) 5) 3)
+            (assert-avl (ordmap-remove (ordmap 1 0 0 0 4 0 3 0) 0) 3)
+            ;; Ascending, descending, pseudo-random (n = 256)
+            (let [ma (insert-asc 0 256 e)
+                  md (insert-desc 255 e)
+                  mp (insert-prng 0 256 e)
+                  mp-half (remove-every-other 0 256 mp)
+                  mp-empty (remove-all 0 256 mp)]
+              (assert-avl ma 256)
+              (assert-avl md 256)
+              (assert-avl mp 256)
+              (assert-avl mp-half 128)
+              (assert-avl mp-empty 0)
+              ;; Remove missing key is a no-op
+              (assert-avl (ordmap-remove mp 9999) 256)
+              ;; Min / max
+              (assert (= (get (option-unwrap-or (ordmap-min mp) (tuple -1 -1)) 0) 0))
+              (assert (= (get (option-unwrap-or (ordmap-max mp) (tuple -1 -1)) 0) 255))
+              ;; Persistence: mp is untouched after mp-half and mp-empty
+              (assert (= (option-unwrap-or (ordmap-get mp 0) -1) 1))
+              (assert (not (ordmap-contains? mp-half 0)))
+              (assert (= (option-unwrap-or (ordmap-get mp-half 1) -1) 2))
+              (println "AVL_OK"))))
+    "#;
+    let wat = compile_with_ordmap(src);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "AVL_OK\n");
+    }
+}
+
+#[test]
+fn ordmap_range_polymorphism_and_conversions() {
+    let src = r#"
+        ;; User record sharing OrdMap's field names must not cause ambiguity
+        (defrecord OtherMap [^i64 len ^i64 root])
+
+        (defn sum-range [m lo hi] -> i64
+          (ordmap-fold-range (fn [^i64 acc ^i64 k _] (+ acc k)) 0 m lo hi))
+
+        (defn main []
+          (let [om (OtherMap 7 8)]
+            (assert (= (+ (get om len) (get om root)) 15)))
+          ;; Range fold combinations
+          (let [m (ordmap 10 1 20 2 30 3 40 4 50 5)]
+            (assert (= (sum-range m (None) (None)) 150))
+            (assert (= (sum-range m (Some 30) (None)) 120))
+            (assert (= (sum-range m (None) (Some 30)) 60))
+            (assert (= (sum-range m (Some 20) (Some 40)) 90))
+            (assert (= (sum-range m (Some 25) (Some 35)) 30))
+            (assert (= (sum-range m (Some 21) (Some 29)) 0))
+            (assert (= (sum-range m (Some 40) (Some 20)) 0)))
+          ;; Macro: empty and duplicate last-wins
+          (let [me (as (OrdMap str i64) (ordmap))
+                md (ordmap "a" 1 "b" 2 "a" 99 "b" 88)]
+            (assert (ordmap-empty? me))
+            (assert (= (ordmap-len md) 2))
+            (assert (= (option-unwrap-or (ordmap-get md "a") -1) 99))
+            (assert (= (option-unwrap-or (ordmap-get md "b") -1) 88)))
+          ;; from-array / to-array round-trip (last duplicate wins, output sorted)
+          (let [pairs (array (tuple 3 "c") (tuple 1 "a") (tuple 2 "b") (tuple 1 "A"))
+                mf (ordmap-from-array pairs)
+                out (ordmap-to-array mf)]
+            (assert (= (ordmap-len mf) 3))
+            (assert (= (array-len out) 3))
+            (assert (= (get (array-get out 0) 0) 1))
+            (assert (= (get (array-get out 0) 1) "A"))
+            (assert (= (get (array-get out 1) 1) "b"))
+            (assert (= (get (array-get out 2) 1) "c")))
+          ;; char keys, closure values, nested OrdMap, unit values
+          (let [mc (ordmap \b 2 \a 1 \c 3)
+                mfn (ordmap 1 (fn [^i64 x] (+ x 1)) 2 (fn [^i64 x] (* x 10)))
+                mn (ordmap "x" (ordmap 1 42))
+                mu (ordmap 2 nil 1 nil 3 nil)]
+            (assert (= (option-unwrap-or (ordmap-get mc \a) -1) 1))
+            (let [f (option-unwrap-or (ordmap-get mfn 2) (fn [^i64 x] x))]
+              (assert (= (f 5) 50)))
+            (let [inner (option-unwrap-or (ordmap-get mn "x") (ordmap-empty))]
+              (assert (= (option-unwrap-or (ordmap-get inner 1) -1) 42)))
+            ;; Ascending side-effect ordering in ordmap-fold and ordmap-map-values
+            (let [_ (ordmap-fold (fn [acc k _] (do (print-i64 k) (+ acc 1))) 0 mu)
+                  _ (print-char \|)
+                  mapped (ordmap-map-values (fn [k _] (do (print-i64 k) (* k 10))) mu)]
+              (assert (= (option-unwrap-or (ordmap-get mapped 3) -1) 30))))
+          (println ""))
+    "#;
+    let wat = compile_with_ordmap(src);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "123|123\n");
+    }
+}
+
+#[test]
+fn ordmap_macro_rejects_odd_arity_and_expands_roundtrip() {
+    let bad = "(defn main [] (let [m (ordmap \"a\" 1 \"b\")] nil))";
+    let err = compile_sources_to_wat(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/ordmap.wilo", STD_ORDMAP),
+        ("bad.wilo", bad),
+    ])
+    .unwrap_err();
+    assert_eq!(err.error.stage, "macro");
+
+    let app = r#"
+        (defn main []
+          (let [m (ordmap 3 30 1 10 2 20)
+                s (ordmap-fold (fn [acc _ v] (+ acc v)) 0 m)]
+            (assert (= s 60))
+            (println "EXPAND_OK")))
+    "#;
+    let expanded = expand_sources_to_source(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/ordmap.wilo", STD_ORDMAP),
+        ("app.wilo", app),
+    ])
+    .unwrap_or_else(|e| panic!("expand failed:\n{}", e.format()));
+    let wat = compile_to_wat(&expanded).unwrap_or_else(|e| panic!("re-compile failed:\n{e}"));
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "EXPAND_OK\n");
+    }
+}
+
+#[test]
+fn example_ordmap_runs() {
+    let wat = compile_with_ordmap(EXAMPLE_ORDMAP);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "RFC7_OK\n");
     }
 }

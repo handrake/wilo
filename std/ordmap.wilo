@@ -1,0 +1,267 @@
+;; Persistent AVL-tree ordered map keyed by `Ord` (RFC-7).
+;; Requires std/option.wilo for Option, Some, None, and option-some?.
+
+;; Internal AVL tree node representation (do not construct or match directly).
+(deftype OrdNode [k v]
+  (OrdEmpty)
+  (OrdBranch i64 k v (OrdNode k v) (OrdNode k v)))
+
+(defrecord OrdMap [k v]
+  [^i64 len
+   ^(OrdNode k v) root])
+
+;; --- Internal helpers (ordmap--*) ---
+
+(defn ordmap--height [node] -> i64
+  (match node
+    [(OrdEmpty) 0]
+    [(OrdBranch h _ _ _ _) h]))
+
+(defn ordmap--node [k v l r]
+  (OrdBranch (+ 1 (max (ordmap--height l) (ordmap--height r))) k v l r))
+
+(defn ordmap--rot-right [k v l r]
+  (match l
+    [(OrdBranch _ lk lv ll lr)
+     (ordmap--node lk lv ll (ordmap--node k v lr r))]
+    [(OrdEmpty) (unreachable)]))
+
+(defn ordmap--rot-left [k v l r]
+  (match r
+    [(OrdBranch _ rk rv rl rr)
+     (ordmap--node rk rv (ordmap--node k v l rl) rr)]
+    [(OrdEmpty) (unreachable)]))
+
+(defn ordmap--balance [k v l r]
+  (let [bf (- (ordmap--height l) (ordmap--height r))]
+    (if (> bf 1)
+      (match l
+        [(OrdBranch _ lk lv ll lr)
+         (if (< (ordmap--height ll) (ordmap--height lr))
+           (ordmap--rot-right k v (ordmap--rot-left lk lv ll lr) r)
+           (ordmap--rot-right k v l r))]
+        [(OrdEmpty) (unreachable)])
+      (if (< bf -1)
+        (match r
+          [(OrdBranch _ rk rv rl rr)
+           (if (< (ordmap--height rr) (ordmap--height rl))
+             (ordmap--rot-left k v l (ordmap--rot-right rk rv rl rr))
+             (ordmap--rot-left k v l r))]
+          [(OrdEmpty) (unreachable)])
+        (ordmap--node k v l r)))))
+
+(defn ordmap--get [node key]
+  (match node
+    [(OrdEmpty) (None)]
+    [(OrdBranch _ k v l r)
+     (if (< key k)
+       (ordmap--get l key)
+       (if (> key k)
+         (ordmap--get r key)
+         (Some v)))]))
+
+(defn ordmap--insert [node key val]
+  (match node
+    [(OrdEmpty)
+     (tuple (OrdBranch 1 key val (OrdEmpty) (OrdEmpty)) true)]
+    [(OrdBranch h k v l r)
+     (if (< key k)
+       (match (ordmap--insert l key val)
+         [(tuple new-l inserted)
+          (tuple (ordmap--balance k v new-l r) inserted)])
+       (if (> key k)
+         (match (ordmap--insert r key val)
+           [(tuple new-r inserted)
+            (tuple (ordmap--balance k v l new-r) inserted)])
+         (tuple (OrdBranch h key val l r) false)))]))
+
+(defn ordmap--pop-min [node]
+  (match node
+    [(OrdEmpty) (unreachable)]
+    [(OrdBranch _ k v l r)
+     (match l
+       [(OrdEmpty) (tuple k v r)]
+       [_
+        (match (ordmap--pop-min l)
+          [(tuple mk mv new-l)
+           (tuple mk mv (ordmap--balance k v new-l r))])])]))
+
+(defn ordmap--remove [node key]
+  (match node
+    [(OrdEmpty) (tuple (OrdEmpty) false)]
+    [(OrdBranch _ k v l r)
+     (if (< key k)
+       (match (ordmap--remove l key)
+         [(tuple new-l removed)
+          (if removed
+            (tuple (ordmap--balance k v new-l r) true)
+            (tuple node false))])
+       (if (> key k)
+         (match (ordmap--remove r key)
+           [(tuple new-r removed)
+            (if removed
+              (tuple (ordmap--balance k v l new-r) true)
+              (tuple node false))])
+         (match l
+           [(OrdEmpty) (tuple r true)]
+           [_
+            (match r
+              [(OrdEmpty) (tuple l true)]
+              [_
+               (match (ordmap--pop-min r)
+                 [(tuple mk mv new-r)
+                  (tuple (ordmap--balance mk mv l new-r) true)])])])))]))
+
+(defn ordmap--min [node]
+  (match node
+    [(OrdEmpty) (None)]
+    [(OrdBranch _ k v l _)
+     (match l
+       [(OrdEmpty) (Some (tuple k v))]
+       [_ (ordmap--min l)])]))
+
+(defn ordmap--max [node]
+  (match node
+    [(OrdEmpty) (None)]
+    [(OrdBranch _ k v _ r)
+     (match r
+       [(OrdEmpty) (Some (tuple k v))]
+       [_ (ordmap--max r)])]))
+
+(defn ordmap--fold [f acc node]
+  (match node
+    [(OrdEmpty) acc]
+    [(OrdBranch _ k v l r)
+     (let [acc1 (ordmap--fold f acc l)
+           acc2 (f acc1 k v)]
+       (ordmap--fold f acc2 r))]))
+
+(defn ordmap--ge-lo [k lo] -> bool
+  (match lo
+    [(None) true]
+    [(Some bound) (>= k bound)]))
+
+(defn ordmap--le-hi [k hi] -> bool
+  (match hi
+    [(None) true]
+    [(Some bound) (<= k bound)]))
+
+(defn ordmap--fold-range [f acc node lo hi]
+  (match node
+    [(OrdEmpty) acc]
+    [(OrdBranch _ k v l r)
+     (let [visit-left (match lo
+                        [(None) true]
+                        [(Some bound) (> k bound)])
+           acc1 (if visit-left
+                  (ordmap--fold-range f acc l lo hi)
+                  acc)
+           acc2 (if (and (ordmap--ge-lo k lo) (ordmap--le-hi k hi))
+                  (f acc1 k v)
+                  acc1)
+           visit-right (match hi
+                         [(None) true]
+                         [(Some bound) (< k bound)])]
+       (if visit-right
+         (ordmap--fold-range f acc2 r lo hi)
+         acc2))]))
+
+(defn ordmap--map-values [f node]
+  (match node
+    [(OrdEmpty) (OrdEmpty)]
+    [(OrdBranch h k v l r)
+     (let [new-l (ordmap--map-values f l)
+           new-v (f k v)
+           new-r (ordmap--map-values f r)]
+       (OrdBranch h k new-v new-l new-r))]))
+
+(defn ordmap--from-array-loop [acc arr ^i64 i ^i64 n]
+  (if (= i n)
+    acc
+    (match (array-get arr i)
+      [(tuple k v)
+       (ordmap--from-array-loop (ordmap-set acc k v) arr (+ i 1) n)])))
+
+(defn ordmap--to-array [node]
+  (match node
+    [(OrdEmpty) (array)]
+    [(OrdBranch _ k v l r)
+     (array-concat (array-concat (ordmap--to-array l) (array (tuple k v)))
+                   (ordmap--to-array r))]))
+
+(defmacro ordmap--from
+  ([acc] acc)
+  ([acc k v rest ...] (ordmap--from (ordmap-set acc k v) rest ...)))
+
+;; --- Public API ---
+
+(defmacro ordmap [args ...]
+  (ordmap--from (ordmap-empty) args ...))
+
+(defn ordmap-empty []
+  (OrdMap 0 (OrdEmpty)))
+
+(defn ordmap-len [m]
+  (match m
+    [(OrdMap len _) len]))
+
+(defn ordmap-empty? [m]
+  (match m
+    [(OrdMap len _) (= len 0)]))
+
+(defn ordmap-get [m key]
+  (match m
+    [(OrdMap _ root) (ordmap--get root key)]))
+
+(defn ordmap-contains? [m key]
+  (option-some? (ordmap-get m key)))
+
+(defn ordmap-set [m key val]
+  (match m
+    [(OrdMap len root)
+     (match (ordmap--insert root key val)
+       [(tuple new-root inserted)
+        (OrdMap (if inserted (+ len 1) len) new-root)])]))
+
+(defn ordmap-remove [m key]
+  (match m
+    [(OrdMap len root)
+     (match (ordmap--remove root key)
+       [(tuple new-root removed)
+        (if removed
+          (OrdMap (- len 1) new-root)
+          m)])]))
+
+(defn ordmap-min [m]
+  (match m
+    [(OrdMap _ root) (ordmap--min root)]))
+
+(defn ordmap-max [m]
+  (match m
+    [(OrdMap _ root) (ordmap--max root)]))
+
+(defn ordmap-fold [f init m]
+  (match m
+    [(OrdMap _ root) (ordmap--fold f init root)]))
+
+(defn ordmap-fold-range [f init m lo hi]
+  (let [inverted (match lo
+                   [(Some l) (match hi
+                               [(Some h) (> l h)]
+                               [(None) false])]
+                   [(None) false])]
+    (if inverted
+      init
+      (match m
+        [(OrdMap _ root) (ordmap--fold-range f init root lo hi)]))))
+
+(defn ordmap-map-values [f m]
+  (match m
+    [(OrdMap len root) (OrdMap len (ordmap--map-values f root))]))
+
+(defn ordmap-from-array [arr]
+  (ordmap--from-array-loop (ordmap-empty) arr 0 (array-len arr)))
+
+(defn ordmap-to-array [m]
+  (match m
+    [(OrdMap _ root) (ordmap--to-array root)]))

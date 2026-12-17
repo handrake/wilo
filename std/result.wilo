@@ -1,0 +1,46 @@
+;; Standard Result type and combinators (RFC-7).
+;; Requires std/option.wilo for Option, Some, and None.
+
+(deftype Result [ok err]
+  (Ok ok)
+  (Err err))
+
+(defn result-ok? [res]
+  (match res
+    [(Ok _) true]
+    [(Err _) false]))
+
+(defn result-err? [res]
+  (match res
+    [(Err _) true]
+    [(Ok _) false]))
+
+(defn result-unwrap-or [res default]
+  (match res
+    [(Ok x) x]
+    [(Err _) default]))
+
+(defn result-map [f res]
+  (match res
+    [(Ok x) (Ok (f x))]
+    [(Err e) (Err e)]))
+
+(defn result-map-err [f res]
+  (match res
+    [(Ok x) (Ok x)]
+    [(Err e) (Err (f e))]))
+
+(defn result-and-then [f res]
+  (match res
+    [(Ok x) (f x)]
+    [(Err e) (Err e)]))
+
+(defn result-ok [res]
+  (match res
+    [(Ok x) (Some x)]
+    [(Err _) (None)]))
+
+(defn result-err [res]
+  (match res
+    [(Err e) (Some e)]
+    [(Ok _) (None)]))

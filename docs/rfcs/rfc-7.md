@@ -1,6 +1,6 @@
 # RFC-7: `Result` (`std/result.wilo`) and Persistent `OrdMap` (`std/ordmap.wilo`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-18
 - **Depends on:** RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-4 (`docs/rfcs/rfc-4.md`), RFC-6 (`docs/rfcs/rfc-6.md`)
 - **Target:** Pure-Wilo `std/` modules consumed via existing multi-file CLI compilation (zero compiler changes)
