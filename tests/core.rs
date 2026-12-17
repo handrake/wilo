@@ -686,3 +686,89 @@ fn rfc5_first_class_wrappers_and_tail_calls() {
         assert_eq!(stdout, "K");
     }
 }
+
+#[test]
+fn unreachable_builtin_traps_and_validates() {
+    // 1. Traps in wasmtime when executed (tail, non-tail, and first-class)
+    for src in [
+        "(defn main [] -> unit (unreachable))",
+        "(defn main [] (as unit (unreachable)))",
+        "(defn main [] (let [x (as i64 (unreachable))] (print-i64 x)))",
+        "(defn main [] (let [f (as (fn [] i64) unreachable)] (print-i64 (f))))",
+    ] {
+        let wat = compile_to_wat(src).unwrap_or_else(|e| panic!("src `{src}` failed: {e}"));
+        assert!(wat.contains("unreachable"), "src: {src}");
+        if let Some(out) = run_wat_output_if_wasmtime(&wat) {
+            assert!(!out.status.success(), "expected trap for `{src}`");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("unreachable"),
+                "expected unreachable trap for `{src}`, got:\n{stderr}"
+            );
+        }
+    }
+
+    // 2. Validates cleanly when unreached across primitives, GC refs, closures, unit,
+    //    tail/non-tail positions, first-class wrappers, and local shadowing
+    let src = r#"
+        (deftype Tag [a]
+          (OkTag a)
+          (BadTag))
+
+        (defn unwrap-i64 [t] -> i64
+          (match t
+            [(OkTag x) x]
+            [(BadTag) (unreachable)]))
+
+        (defn unwrap-str [t] -> str
+          (match t
+            [(OkTag s) s]
+            [(BadTag) (unreachable)]))
+
+        (defn unwrap-arr [t] -> (array i64)
+          (match t
+            [(OkTag a) a]
+            [(BadTag) (unreachable)]))
+
+        (defn unwrap-fn [t] -> (fn [i64] i64)
+          (match t
+            [(OkTag f) f]
+            [(BadTag) (unreachable)]))
+
+        (defn unwrap-unit [t] -> unit
+          (match t
+            [(OkTag _) nil]
+            [(BadTag) (unreachable)]))
+
+        (defn or-call [keep val fallback]
+          (if keep val (fallback)))
+
+        (defn main []
+          (let [n (unwrap-i64 (OkTag 42))
+                s (unwrap-str (OkTag "ok"))
+                a (unwrap-arr (OkTag (array 10 20)))
+                f (unwrap-fn (OkTag (fn [^i64 x] (+ x 1))))
+                _ (unwrap-unit (OkTag 1))
+                ;; Non-tail position
+                non-tail (do (if false (as i64 (unreachable)) 0) 7)
+                ;; First-class wrappers
+                fc1 (or-call true 99 unreachable)
+                fc2 (or-call true "hi" unreachable)
+                _ (or-call true nil unreachable)
+                ;; Local shadowing is allowed
+                unreachable (fn [] 123)]
+            (assert (= n 42))
+            (assert (= s "ok"))
+            (assert (= (array-get a 1) 20))
+            (assert (= (f 5) 6))
+            (assert (= non-tail 7))
+            (assert (= fc1 99))
+            (assert (= fc2 "hi"))
+            (assert (= (unreachable) 123))
+            (println "UNREACHABLE_OK")))
+    "#;
+    let wat = compile_to_wat(src).expect("compile unreachable validation");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "UNREACHABLE_OK\n");
+    }
+}

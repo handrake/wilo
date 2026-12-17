@@ -23,6 +23,7 @@ from typing import Any
 
 WASMTIME_FLAGS = ["-W", "gc=y,function-references=y,tail-call=y"]
 RESULT_LINE_RE = re.compile(r"\|><\|(.*?)\|\|_\|\|")
+DEPENDS_RE = re.compile(r"^\s*;;\s*depends:\s*(.+?)\s*$")
 
 # Two-tailed 95% Student's t critical values by degrees of freedom (df = n - 1).
 T_CRIT_95 = {
@@ -150,6 +151,31 @@ def discover_benchmarks(bench_dir: Path, folders: list[str], pattern: str | None
     return result
 
 
+def parse_bench_depends(bench_file: Path, repo_root: Path) -> list[Path]:
+    """Parse optional leading `;; depends: <path>...` directives relative to repo_root."""
+    deps: list[Path] = []
+    seen: set[Path] = set()
+    for line in bench_file.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith(";"):
+            break
+        m = DEPENDS_RE.match(line)
+        if not m:
+            continue
+        for token in m.group(1).split():
+            dep = (repo_root / token).resolve()
+            if not dep.is_file():
+                raise RuntimeError(
+                    f"benchmark dependency not found for {bench_file}: {token} ({dep})"
+                )
+            if dep not in seen:
+                seen.add(dep)
+                deps.append(dep)
+    return deps
+
+
 def parse_bench_stdout(stdout: str) -> list[tuple[str, list[int]]]:
     parsed: list[tuple[str, list[int]]] = []
     for m in RESULT_LINE_RE.finditer(stdout):
@@ -164,6 +190,7 @@ def parse_bench_stdout(stdout: str) -> list[tuple[str, list[int]]]:
 
 def run_benchmark_file(
     wilo_bin: Path,
+    repo_root: Path,
     support_file: Path,
     bench_file: Path,
     *,
@@ -176,11 +203,20 @@ def run_benchmark_file(
     stem = bench_file.stem
     wat_path = tmp_dir / f"{stem}.wat"
     cwasm_path = tmp_dir / f"{stem}.cwasm"
+    deps = parse_bench_depends(bench_file, repo_root)
 
     # 1. Compile Wilo -> WAT
     t0 = time.perf_counter()
     build_res = run_cmd(
-        [str(wilo_bin), "build", str(support_file), str(bench_file), "-o", str(wat_path)],
+        [
+            str(wilo_bin),
+            "build",
+            str(support_file),
+            *(str(d) for d in deps),
+            str(bench_file),
+            "-o",
+            str(wat_path),
+        ],
         show_commands,
     )
     wilo_compile_ms = (time.perf_counter() - t0) * 1000.0
@@ -382,6 +418,7 @@ def main() -> int:
         for bf in bench_files:
             res = run_benchmark_file(
                 wilo_bin,
+                repo_root,
                 support_file,
                 bf,
                 precompile=not args.no_precompile,
@@ -411,6 +448,7 @@ def main() -> int:
                 other_results.extend(
                     run_benchmark_file(
                         other_bin,
+                        repo_root,
                         support_file,
                         bf,
                         precompile=not args.no_precompile,

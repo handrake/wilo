@@ -344,3 +344,29 @@ fn rejects_overflowing_float_literals_and_patterns() {
         compile_to_wat(src).unwrap_or_else(|err| panic!("src: {src}, unexpected error: {err}"));
     }
 }
+
+#[test]
+fn rejects_unreachable_redefinition_and_ambiguous_type() {
+    for src in [
+        "(defn unreachable [] nil) (defn main [] nil)",
+        "(defmacro unreachable [] nil) (defn main [] nil)",
+        "(defrecord unreachable [^i64 x]) (defn main [] nil)",
+        "(deftype Bad (unreachable)) (defn main [] nil)",
+    ] {
+        assert!(
+            compile_to_wat(src).is_err(),
+            "expected redefinition error for `{src}`"
+        );
+    }
+
+    for src in [
+        "(defn main [] (let [x (unreachable)] nil))",
+        "(defn main [] (do (unreachable) nil))",
+    ] {
+        let err = compile_to_wat(src).unwrap_err();
+        assert!(
+            err.message.contains("ambiguous type variable"),
+            "src `{src}`, expected ambiguous type variable, got: {err}"
+        );
+    }
+}
