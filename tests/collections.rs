@@ -777,8 +777,9 @@ fn hashmap_collisions_and_deep_contraction() {
           ;; Forced identical 64-bit hash `h` exercising collision bucket lifecycle
           (let [h 305419896
                 h-other (bit-xor h (shl 1 60)) ;; differs only at top shift = 60
-                h-bit31 (shl 1 31)             ;; exercises bit 31 (sign bit of i32) at shift = 0
-                h-bit0 1]
+                h-bit63 (bit-xor h (shl 1 63)) ;; differs only at i64 sign bit (shift = 60)
+                h-bit31 31                     ;; slot 31 -> bit 31 (sign bit of i32) at shift = 0
+                h-bit0 0]
             ;; 1 -> 2 promotion into HashCollision
             (match (hashmap--insert (HashEmpty) 0 h "k1" 1)
               [(tuple n1 ins1)
@@ -865,12 +866,57 @@ fn hashmap_collisions_and_deep_contraction() {
                      (assert (= lv 1))]
                     [_ (assert false)])])])
 
-            ;; Bit 31 (sign bit of i32) ordering vs bit 0 in hashmap--two
+            ;; Bit 63 (sign bit of i64) separation at shift = 60 & contraction
+            (match (hashmap--insert (HashLeaf h "a" 1) 0 h-bit63 "b" 2)
+              [(tuple deep63 ins63)
+               (assert ins63)
+               (assert (= (option-unwrap-or (hashmap--get deep63 0 h "a") -1) 1))
+               (assert (= (option-unwrap-or (hashmap--get deep63 0 h-bit63 "b") -1) 2))
+               (match (hashmap--remove deep63 0 h-bit63 "b")
+                 [(tuple collapsed63 rem63)
+                  (assert rem63)
+                  (match collapsed63
+                    [(HashLeaf _ lk lv)
+                     (assert (= lk "a"))
+                     (assert (= lv 1))]
+                    [_ (assert false)])])])
+
+            ;; Bit 31 (sign bit of i32) ordering vs bit 0 in hashmap--two (both orders + removal)
+            (assert (= (hashmap--slot h-bit0 0) 0))
+            (assert (= (hashmap--slot h-bit31 0) 31))
+            (assert (= (hashmap--bit h-bit0 0) 1i32))
+            (assert (= (hashmap--bit h-bit31 0) (shl 1i32 31i32)))
             (match (hashmap--insert (HashLeaf h-bit0 "lo" 1) 0 h-bit31 "hi" 2)
               [(tuple m31 ins31)
                (assert ins31)
+               (match m31
+                 [(HashBitmap bm children)
+                  (assert (= bm (bit-or 1i32 (shl 1i32 31i32))))
+                  (assert (= (array-len children) 2))]
+                 [_ (assert false)])
                (assert (= (option-unwrap-or (hashmap--get m31 0 h-bit0 "lo") -1) 1))
-               (assert (= (option-unwrap-or (hashmap--get m31 0 h-bit31 "hi") -1) 2))])
+               (assert (= (option-unwrap-or (hashmap--get m31 0 h-bit31 "hi") -1) 2))
+               (match (hashmap--remove m31 0 h-bit0 "lo")
+                 [(tuple only-hi rem-lo)
+                  (assert rem-lo)
+                  (match only-hi
+                    [(HashLeaf _ lk lv)
+                     (assert (= lk "hi"))
+                     (assert (= lv 2))]
+                    [_ (assert false)])])
+               (match (hashmap--remove m31 0 h-bit31 "hi")
+                 [(tuple only-lo rem-hi)
+                  (assert rem-hi)
+                  (match only-lo
+                    [(HashLeaf _ lk lv)
+                     (assert (= lk "lo"))
+                     (assert (= lv 1))]
+                    [_ (assert false)])])])
+            (match (hashmap--insert (HashLeaf h-bit31 "hi" 2) 0 h-bit0 "lo" 1)
+              [(tuple m31r ins31r)
+               (assert ins31r)
+               (assert (= (option-unwrap-or (hashmap--get m31r 0 h-bit0 "lo") -1) 1))
+               (assert (= (option-unwrap-or (hashmap--get m31r 0 h-bit31 "hi") -1) 2))])
             (println "COLLISION_OK")))
     "#;
     let wat = compile_with_hashmap(src);
@@ -917,6 +963,14 @@ fn hashmap_polymorphism_conversions_and_macro() {
             (assert (hashmap-contains? mu 2))
             (let [cnt (hashmap-fold (fn [^i64 acc _k _v] (+ acc 1)) 0 mu)]
               (assert (= cnt 3)))
+            (let [uarr (hashmap-to-array mu)
+                  umapped (hashmap-map-values (fn [^i64 k _v] (* k 2)) mu)]
+              (assert (= (array-len uarr) 3))
+              (assert (= (option-unwrap-or (hashmap-get umapped 3) -1) 6)))
+            (let [muu (hashmap nil nil)
+                  muu-arr (hashmap-to-array muu)]
+              (assert (= (hashmap-len muu) 1))
+              (assert (= (array-len muu-arr) 1)))
             (let [f (option-unwrap-or (hashmap-get mfn 2) (fn [^i64 x] x))]
               (assert (= (f 5) 50)))
             (let [inner (option-unwrap-or (hashmap-get mn "outer") (hashmap-empty))]
@@ -934,9 +988,12 @@ fn hashmap_polymorphism_conversions_and_macro() {
           (let [pairs (array (tuple 3 30) (tuple 1 10) (tuple 2 20) (tuple 1 100))
                 mf (hashmap-from-array pairs)
                 mv (hashmap-map-values (fn [^i64 k ^i64 v] (+ k v)) mf)
+                mb (hashmap-map-values (fn [^i64 _k ^i64 v] (> v 25)) mf)
                 arr (hashmap-to-array mv)
                 back (hashmap-from-array arr)]
             (assert (= (hashmap-len mf) 3))
+            (assert (option-unwrap-or (hashmap-get mb 1) false))
+            (assert (not (option-unwrap-or (hashmap-get mb 2) true)))
             (assert (= (array-len arr) 3))
             (assert (= (option-unwrap-or (hashmap-get back 1) -1) 101))
             (assert (= (option-unwrap-or (hashmap-get back 2) -1) 22))
