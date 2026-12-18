@@ -99,6 +99,12 @@ fn utf8_strings_ops_comparisons_and_match() {
             (assert (>= "b" "a"))
             (assert (= sliced "bcd"))
             (assert (= (str-slice "abc" 2 2) ""))
+            (assert (= (str-slice "" 0 0) ""))
+            (assert (= (str-slice u 0 3) "안"))
+            (assert (= (str-slice u 3 6) "녕"))
+            (assert (= (str-slice u 6 10) "\u{1F600}"))
+            (assert (= (str-slice u 3 3) ""))
+            (assert (= (str-slice u 10 10) ""))
             (assert (= (classify (Ok "yes")) 1))
             (assert (= (classify (Ok (str-concat "안" "녕"))) 2))
             (assert (= (classify (Ok "other")) 3))
@@ -310,6 +316,14 @@ fn bounds_checks_trap_in_wasmtime() {
         r#"(defn main [] (let [_ (str-byte-at "abc" -1)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "abc" 2 1)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "abc" 0 4)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "é" 0 1)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "é" 1 2)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 0 1)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 0 2)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 1 3)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 1 1)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "\u{1F600}" 0 3)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "\u{1F600}" 2 4)] nil))"#,
         r#"(defn main [] (let [_ (array-get (array 1 2) 2)] nil))"#,
         r#"(defn main [] (let [_ (array-get (array 1 2) -1)] nil))"#,
         r#"(defn main [] (let [_ (array-set (array 1 2) 5 0)] nil))"#,

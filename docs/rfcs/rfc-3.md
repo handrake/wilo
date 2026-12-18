@@ -96,7 +96,7 @@ String literals are double-quoted UTF-8 sequences:
 | `str-len` | `(fn [str] i64)` | Byte length of `s` |
 | `str-byte-at` | `(fn [str i64] i32)` | Unsigned byte (`0..255`) at byte index `i`; traps if `i < 0` or `i >= len` |
 | `str-concat` | `(fn [str str] str)` | Returns a new string concatenating `a` and `b` |
-| `str-slice` | `(fn [str i64 i64] str)` | Returns a new string for byte range `[start, end)`; traps if `start < 0`, `end < start`, or `end > len` |
+| `str-slice` | `(fn [str i64 i64] str)` | Returns a new string for byte range `[start, end)`; traps if `start < 0`, `end < start`, `end > len`, or `start`/`end` is not on a UTF-8 character boundary (use `bytes-slice` for arbitrary byte ranges) |
 | `print-str` | `(fn [str] unit)` | Writes all UTF-8 bytes of `s` to stdout |
 | `println` | `(fn [str] unit)` | Writes `s` followed by `\n` to stdout |
 
@@ -243,7 +243,7 @@ Consider `(letrec [f0 lam0 f1 lam1 ...] body...)`:
 - **Runtime helpers (emitted when used):**
   - `$str_eq (param $a (ref $str)) (param $b (ref $str)) (result i32)`: fast-path `ref.eq` -> `1`; length mismatch -> `0`; byte loop with `array.get_u $str`.
   - `$str_cmp (param $a (ref $str)) (param $b (ref $str)) (result i32)`: fast-path `ref.eq` -> `0`; unsigned byte loop returning `-1`, `0`, or `1` (used by `<`, `<=`, `>`, `>=`).
-  - `$str_concat`, `$str_slice`, `$str_byte_at`: bounds checks trapping via `unreachable`; `array.new_default $str` + `array.copy $str $str`.
+  - `$str_concat`, `$str_slice`, `$str_byte_at`: bounds checks (and O(1) UTF-8 boundary checks for `$str_slice`) trapping via `unreachable`; `array.new_default $str` + `array.copy $str $str`.
   - `$print_str (param $s (ref $str))`: copies UTF-8 bytes in chunks (up to 65,472 bytes per chunk, using scratch linear memory `64..65535` so `0..63` remains untouched) and invokes WASI `$fd_write` per chunk. `$println` calls `$print_str` followed by `(call $print_char (i32.const 10))`.
 - **String `match` patterns:** Lower to `(call $str_eq (ref.as_non_null (local.get $target)) (ref.as_non_null (global.get $g_str_i)))` + `i32.eqz` + `br_if $arm_fail_k`.
 
