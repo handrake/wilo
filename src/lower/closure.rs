@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use crate::scope::{ScopeMap, ScopeSet};
 use crate::span::{CompileError, Span};
 use crate::typecheck::{
     Builtin, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedPattern, TypedPatternKind,
@@ -26,7 +27,7 @@ fn insert_capture_bindings(
     inner_captures: Vec<InnerCapture>,
     env_local: LocalId,
     subtype_id: SubtypeId,
-    inner_scope: &mut HashMap<String, ScopeBinding>,
+    inner_scope: &mut ScopeMap<String, ScopeBinding>,
 ) {
     for cap in inner_captures {
         match cap.field {
@@ -58,7 +59,7 @@ impl<'a> Lowerer<'a> {
         body: &[TypedExpr],
         span: Span,
         subst: &HashMap<TypeVarId, ConcreteType>,
-        outer_scope: &HashMap<String, ScopeBinding>,
+        outer_scope: &ScopeMap<String, ScopeBinding>,
         wasm_ty: Option<WasmValType>,
     ) -> Result<LoweredExpr, CompileError> {
         let mut param_ctys = Vec::with_capacity(params.len());
@@ -68,7 +69,7 @@ impl<'a> Lowerer<'a> {
         let ret_cty = self.concretize(ret_ty, subst, span)?;
         let sig_id = self.intern_closure_sig(&param_ctys, &ret_cty)?;
 
-        let mut bound: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        let mut bound: ScopeSet<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
         let mut free_vars = Vec::new();
         for e in body {
             collect_free_locals(e, &mut bound, &mut free_vars);
@@ -149,7 +150,7 @@ impl<'a> Lowerer<'a> {
         let mut inner_ctx = FuncBuildCtx::new();
         let env_local = inner_ctx.alloc_param();
 
-        let mut inner_scope = HashMap::new();
+        let mut inner_scope = ScopeMap::new();
         insert_capture_bindings(inner_captures, env_local, subtype_id, &mut inner_scope);
 
         let mut wasm_params = Vec::new();
@@ -166,7 +167,7 @@ impl<'a> Lowerer<'a> {
         let wasm_ret = self.to_wasm_type(&ret_cty)?;
         let mut lowered_body = Vec::with_capacity(body.len());
         for e in body {
-            lowered_body.push(self.lower_expr(e, subst, &inner_scope, &mut inner_ctx)?);
+            lowered_body.push(self.lower_expr(e, subst, &mut inner_scope, &mut inner_ctx)?);
         }
 
         let func = &mut self.funcs[func_id.0];
@@ -195,7 +196,7 @@ impl<'a> Lowerer<'a> {
         bindings: &[TypedLetRecBinding],
         body: &[TypedExpr],
         subst: &HashMap<TypeVarId, ConcreteType>,
-        outer_scope: &HashMap<String, ScopeBinding>,
+        outer_scope: &mut ScopeMap<String, ScopeBinding>,
         ctx: &mut FuncBuildCtx,
         wasm_ty: Option<WasmValType>,
     ) -> Result<LoweredExpr, CompileError> {
@@ -251,7 +252,7 @@ impl<'a> Lowerer<'a> {
             let param_ctys = pending[idx].param_ctys.clone();
             let ret_cty = pending[idx].ret_cty.clone();
 
-            let mut bound: HashSet<String> = b.params.iter().map(|(n, _)| n.clone()).collect();
+            let mut bound: ScopeSet<&str> = b.params.iter().map(|(n, _)| n.as_str()).collect();
             let mut free_vars = Vec::new();
             for e in &b.body {
                 collect_free_locals(e, &mut bound, &mut free_vars);
@@ -361,7 +362,7 @@ impl<'a> Lowerer<'a> {
             let mut inner_ctx = FuncBuildCtx::new();
             let env_local = inner_ctx.alloc_param();
 
-            let mut inner_scope = HashMap::new();
+            let mut inner_scope = ScopeMap::new();
             inner_scope.insert(b.name.clone(), ScopeBinding::SelfEnv(env_local, fn_cty));
             insert_capture_bindings(inner_captures, env_local, subtype_id, &mut inner_scope);
 
@@ -379,7 +380,7 @@ impl<'a> Lowerer<'a> {
             let wasm_ret = self.to_wasm_type(&ret_cty)?;
             let mut lowered_body = Vec::with_capacity(b.body.len());
             for e in &b.body {
-                lowered_body.push(self.lower_expr(e, subst, &inner_scope, &mut inner_ctx)?);
+                lowered_body.push(self.lower_expr(e, subst, &mut inner_scope, &mut inner_ctx)?);
             }
 
             let func = &mut self.funcs[func_id.0];
@@ -397,13 +398,13 @@ impl<'a> Lowerer<'a> {
         }
 
         // Pass 3: lower the `letrec` body with all bindings in scope
-        let mut body_scope = outer_scope.clone();
+        let mut body_scope = outer_scope.enter();
         for p in pending {
             body_scope.insert(p.name, ScopeBinding::Local(p.local_id, p.fn_cty));
         }
         let mut lowered_body = Vec::with_capacity(body.len());
         for e in body {
-            lowered_body.push(self.lower_expr(e, subst, &body_scope, ctx)?);
+            lowered_body.push(self.lower_expr(e, subst, &mut body_scope, ctx)?);
         }
 
         Ok(LoweredExpr {
@@ -643,10 +644,10 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-fn collect_typed_pattern_binders(pat: &TypedPattern, bound: &mut HashSet<String>) {
+fn collect_typed_pattern_binders<'a>(pat: &'a TypedPattern, bound: &mut ScopeSet<&'a str>) {
     match &pat.kind {
         TypedPatternKind::Var(name) => {
-            bound.insert(name.clone());
+            bound.insert(name.as_str());
         }
         TypedPatternKind::Tuple(subs)
         | TypedPatternKind::Record { args: subs, .. }
@@ -665,9 +666,9 @@ fn collect_typed_pattern_binders(pat: &TypedPattern, bound: &mut HashSet<String>
     }
 }
 
-pub(super) fn collect_free_locals(
-    expr: &TypedExpr,
-    bound: &mut HashSet<String>,
+pub(super) fn collect_free_locals<'a>(
+    expr: &'a TypedExpr,
+    bound: &mut ScopeSet<&'a str>,
     out: &mut Vec<String>,
 ) {
     match &expr.kind {
@@ -682,7 +683,7 @@ pub(super) fn collect_free_locals(
         | TypedExprKind::RecordCtorRef { .. }
         | TypedExprKind::VariantCtorRef { .. } => {}
         TypedExprKind::LocalVar(name) => {
-            if !bound.contains(name) && !out.contains(name) {
+            if !bound.contains(name.as_str()) && !out.contains(name) {
                 out.push(name.clone());
             }
         }
@@ -697,7 +698,7 @@ pub(super) fn collect_free_locals(
         TypedExprKind::Match { scrutinee, arms } => {
             collect_free_locals(scrutinee, bound, out);
             for arm in arms {
-                let mut arm_bound = bound.clone();
+                let mut arm_bound = bound.enter();
                 collect_typed_pattern_binders(&arm.pattern, &mut arm_bound);
                 for e in &arm.body {
                     collect_free_locals(e, &mut arm_bound, out);
@@ -705,24 +706,24 @@ pub(super) fn collect_free_locals(
             }
         }
         TypedExprKind::Let { bindings, body } => {
-            let mut inner_bound = bound.clone();
+            let mut inner_bound = bound.enter();
             for (bname, _, binit) in bindings {
                 collect_free_locals(binit, &mut inner_bound, out);
-                inner_bound.insert(bname.clone());
+                inner_bound.insert(bname.as_str());
             }
             for e in body {
                 collect_free_locals(e, &mut inner_bound, out);
             }
         }
         TypedExprKind::LetRec { bindings, body } => {
-            let mut inner_bound = bound.clone();
+            let mut inner_bound = bound.enter();
             for b in bindings {
-                inner_bound.insert(b.name.clone());
+                inner_bound.insert(b.name.as_str());
             }
             for b in bindings {
-                let mut fn_bound = inner_bound.clone();
+                let mut fn_bound = inner_bound.enter();
                 for (pname, _) in &b.params {
-                    fn_bound.insert(pname.clone());
+                    fn_bound.insert(pname.as_str());
                 }
                 for e in &b.body {
                     collect_free_locals(e, &mut fn_bound, out);
@@ -733,9 +734,9 @@ pub(super) fn collect_free_locals(
             }
         }
         TypedExprKind::Fn { params, body, .. } => {
-            let mut inner_bound = bound.clone();
+            let mut inner_bound = bound.enter();
             for (pname, _) in params {
-                inner_bound.insert(pname.clone());
+                inner_bound.insert(pname.as_str());
             }
             for e in body {
                 collect_free_locals(e, &mut inner_bound, out);

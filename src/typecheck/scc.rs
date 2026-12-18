@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Defn, Expr, Pattern};
+use crate::scope::ScopeSet;
 
 /// Tarjan's SCC algorithm over top-level `defn` references, returning SCCs in
 /// dependency order (callees before callers).
@@ -11,7 +12,7 @@ pub(super) fn compute_sccs(
     let mut deps: HashMap<String, Vec<String>> = HashMap::new();
     for name in defn_order {
         let defn = defn_map[name];
-        let mut bound: HashSet<String> = defn.params.iter().map(|p| p.name.clone()).collect();
+        let mut bound: ScopeSet<&str> = defn.params.iter().map(|p| p.name.as_str()).collect();
         let mut referenced = Vec::new();
         for e in &defn.body {
             collect_expr_refs(&e.node, &mut bound, defn_map, &mut referenced);
@@ -84,10 +85,10 @@ pub(super) fn compute_sccs(
     tarjan.sccs
 }
 
-fn collect_pattern_binders(pat: &Pattern, bound: &mut HashSet<String>) {
+fn collect_pattern_binders<'a>(pat: &'a Pattern, bound: &mut ScopeSet<&'a str>) {
     match pat {
         Pattern::Var(name) => {
-            bound.insert(name.clone());
+            bound.insert(name.as_str());
         }
         Pattern::Tuple(subs) | Pattern::Ctor { args: subs, .. } => {
             for p in subs {
@@ -104,9 +105,9 @@ fn collect_pattern_binders(pat: &Pattern, bound: &mut HashSet<String>) {
     }
 }
 
-fn collect_expr_refs(
-    expr: &Expr,
-    bound: &mut HashSet<String>,
+fn collect_expr_refs<'a>(
+    expr: &'a Expr,
+    bound: &mut ScopeSet<&'a str>,
     defn_map: &HashMap<String, &Defn>,
     out: &mut Vec<String>,
 ) {
@@ -118,7 +119,8 @@ fn collect_expr_refs(
         | Expr::StrLit(_)
         | Expr::NilLit => {}
         Expr::Var(name) => {
-            if !bound.contains(name) && defn_map.contains_key(name) && !out.contains(name) {
+            if !bound.contains(name.as_str()) && defn_map.contains_key(name) && !out.contains(name)
+            {
                 out.push(name.clone());
             }
         }
@@ -133,7 +135,7 @@ fn collect_expr_refs(
         Expr::Match { scrutinee, arms } => {
             collect_expr_refs(&scrutinee.node, bound, defn_map, out);
             for arm in arms {
-                let mut arm_bound = bound.clone();
+                let mut arm_bound = bound.enter();
                 collect_pattern_binders(&arm.pattern.node, &mut arm_bound);
                 for e in &arm.body {
                     collect_expr_refs(&e.node, &mut arm_bound, defn_map, out);
@@ -141,24 +143,24 @@ fn collect_expr_refs(
             }
         }
         Expr::Let { bindings, body } => {
-            let mut local_bound = bound.clone();
+            let mut local_bound = bound.enter();
             for b in bindings {
                 collect_expr_refs(&b.value.node, &mut local_bound, defn_map, out);
-                local_bound.insert(b.name.clone());
+                local_bound.insert(b.name.as_str());
             }
             for e in body {
                 collect_expr_refs(&e.node, &mut local_bound, defn_map, out);
             }
         }
         Expr::LetRec { bindings, body } => {
-            let mut local_bound = bound.clone();
+            let mut local_bound = bound.enter();
             for b in bindings {
-                local_bound.insert(b.name.clone());
+                local_bound.insert(b.name.as_str());
             }
             for b in bindings {
-                let mut fn_bound = local_bound.clone();
+                let mut fn_bound = local_bound.enter();
                 for p in &b.params {
-                    fn_bound.insert(p.name.clone());
+                    fn_bound.insert(p.name.as_str());
                 }
                 for e in &b.body {
                     collect_expr_refs(&e.node, &mut fn_bound, defn_map, out);
@@ -169,9 +171,9 @@ fn collect_expr_refs(
             }
         }
         Expr::Fn { params, body, .. } => {
-            let mut local_bound = bound.clone();
+            let mut local_bound = bound.enter();
             for p in params {
-                local_bound.insert(p.name.clone());
+                local_bound.insert(p.name.as_str());
             }
             for e in body {
                 collect_expr_refs(&e.node, &mut local_bound, defn_map, out);

@@ -488,6 +488,7 @@ mod tests {
     use super::closure::collect_free_locals;
     use super::*;
     use crate::parser::parse;
+    use crate::scope::ScopeSet;
     use crate::typecheck::TypedExprKind;
     use crate::typecheck::typecheck;
 
@@ -525,7 +526,7 @@ mod tests {
             panic!("expected fn");
         };
 
-        let mut bound: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        let mut bound: ScopeSet<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
         let mut free = Vec::new();
         for e in body {
             collect_free_locals(e, &mut bound, &mut free);

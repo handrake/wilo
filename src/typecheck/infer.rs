@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Defn, Expr, FieldAccess, FloatWidth, IntWidth, PrimType, Program};
+use crate::scope::ScopeMap;
 use crate::span::{CompileError, Span, Spanned};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
@@ -8,7 +9,7 @@ use super::scc::compute_sccs;
 use super::{
     Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedDefn, TypedExpr, TypedExprKind,
     TypedLetRecBinding, TypedMatchArm, TypedPattern, TypedProgram, TypedRecordDef, TypedVariantDef,
-    VarState, collect_free_vars, subst_type,
+    VarState, collect_free_vars, instantiate_scheme, subst_type,
 };
 
 impl TypeChecker {
@@ -317,11 +318,11 @@ impl TypeChecker {
             for name in &scc {
                 let defn = defn_map[name];
                 let (params, ret_ty, _) = scc_sigs[name].clone();
-                let mut local_env = self.global_env.clone();
+                let mut local_env = ScopeMap::new();
                 for (pname, pty) in &params {
-                    local_env.insert(pname.clone(), EnvEntry::Local(pty.clone()));
+                    local_env.insert(pname.clone(), pty.clone());
                 }
-                let (typed_body, body_ty) = self.check_body(&defn.body, &local_env)?;
+                let (typed_body, body_ty) = self.check_body(&defn.body, &mut local_env)?;
                 self.unify(&ret_ty, &body_ty, defn.span)?;
                 raw_bodies.insert(name.clone(), typed_body);
             }
@@ -532,7 +533,7 @@ impl TypeChecker {
     fn check_body(
         &mut self,
         body: &[Spanned<Expr>],
-        env: &HashMap<String, EnvEntry>,
+        env: &mut ScopeMap<String, Type>,
     ) -> Result<(Vec<TypedExpr>, Type), CompileError> {
         let mut typed = Vec::with_capacity(body.len());
         let mut last_ty = Type::Prim(PrimType::Unit);
@@ -547,7 +548,7 @@ impl TypeChecker {
     fn check_expr(
         &mut self,
         expr: &Spanned<Expr>,
-        env: &HashMap<String, EnvEntry>,
+        env: &mut ScopeMap<String, Type>,
     ) -> Result<TypedExpr, CompileError> {
         let span = expr.span;
         let no_tp = HashMap::new();
@@ -771,11 +772,11 @@ impl TypeChecker {
                 for arm in arms {
                     let mut bindings: HashMap<String, Type> = HashMap::new();
                     let tpat = self.check_pattern(&arm.pattern, &tscrut.ty, &mut bindings)?;
-                    let mut arm_env = env.clone();
+                    let mut arm_env = env.enter();
                     for (bname, bty) in bindings {
-                        arm_env.insert(bname, EnvEntry::Local(bty));
+                        arm_env.insert(bname, bty);
                     }
-                    let (tbody, body_ty) = self.check_body(&arm.body, &arm_env)?;
+                    let (tbody, body_ty) = self.check_body(&arm.body, &mut arm_env)?;
                     self.unify(&result_ty, &body_ty, arm.span)?;
                     typed_arms.push(TypedMatchArm {
                         pattern: tpat,
@@ -809,10 +810,10 @@ impl TypeChecker {
                 })
             }
             Expr::Let { bindings, body } => {
-                let mut inner_env = env.clone();
+                let mut inner_env = env.enter();
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
                 for b in bindings {
-                    let val = self.check_expr(&b.value, &inner_env)?;
+                    let val = self.check_expr(&b.value, &mut inner_env)?;
                     let bind_ty = if let Some(ann) = &b.ty {
                         let expected = self.lower_type_expr(ann, &no_tp)?;
                         self.unify(&expected, &val.ty, b.span)?;
@@ -820,10 +821,10 @@ impl TypeChecker {
                     } else {
                         val.ty.clone()
                     };
-                    inner_env.insert(b.name.clone(), EnvEntry::Local(bind_ty.clone()));
+                    inner_env.insert(b.name.clone(), bind_ty.clone());
                     typed_bindings.push((b.name.clone(), bind_ty, val));
                 }
-                let (typed_body, last_ty) = self.check_body(body, &inner_env)?;
+                let (typed_body, last_ty) = self.check_body(body, &mut inner_env)?;
                 Ok(TypedExpr {
                     kind: TypedExprKind::Let {
                         bindings: typed_bindings,
@@ -834,7 +835,7 @@ impl TypeChecker {
                 })
             }
             Expr::LetRec { bindings, body } => {
-                let mut inner_env = env.clone();
+                let mut inner_env = env.enter();
                 let mut seen_names = HashSet::new();
                 let mut binding_tys = Vec::with_capacity(bindings.len());
                 for b in bindings {
@@ -849,13 +850,13 @@ impl TypeChecker {
                         Some(ann) => self.lower_type_expr(ann, &no_tp)?,
                         None => self.fresh_ty(Constraint::Any),
                     };
-                    inner_env.insert(b.name.clone(), EnvEntry::Local(ty.clone()));
+                    inner_env.insert(b.name.clone(), ty.clone());
                     binding_tys.push(ty);
                 }
 
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
                 for (b, expected_fn_ty) in bindings.iter().zip(binding_tys) {
-                    let mut fn_env = inner_env.clone();
+                    let mut fn_env = inner_env.enter();
                     let mut seen_params = HashSet::new();
                     let mut typed_params = Vec::with_capacity(b.params.len());
                     let mut param_tys = Vec::with_capacity(b.params.len());
@@ -874,11 +875,11 @@ impl TypeChecker {
                             Some(te) => self.lower_type_expr(te, &no_tp)?,
                             None => self.fresh_ty(Constraint::Any),
                         };
-                        fn_env.insert(p.name.clone(), EnvEntry::Local(pty.clone()));
+                        fn_env.insert(p.name.clone(), pty.clone());
                         param_tys.push(pty.clone());
                         typed_params.push((p.name.clone(), pty));
                     }
-                    let (typed_fn_body, body_ty) = self.check_body(&b.body, &fn_env)?;
+                    let (typed_fn_body, body_ty) = self.check_body(&b.body, &mut fn_env)?;
                     let final_ret = if let Some(ann) = &b.ret_ty {
                         let expected = self.lower_type_expr(ann, &no_tp)?;
                         self.unify(&expected, &body_ty, b.fn_span)?;
@@ -898,7 +899,7 @@ impl TypeChecker {
                     });
                 }
 
-                let (typed_body, last_ty) = self.check_body(body, &inner_env)?;
+                let (typed_body, last_ty) = self.check_body(body, &mut inner_env)?;
                 Ok(TypedExpr {
                     kind: TypedExprKind::LetRec {
                         bindings: typed_bindings,
@@ -913,7 +914,7 @@ impl TypeChecker {
                 ret_ty,
                 body,
             } => {
-                let mut inner_env = env.clone();
+                let mut inner_env = env.enter();
                 let mut seen = HashSet::new();
                 let mut typed_params = Vec::with_capacity(params.len());
                 let mut param_tys = Vec::with_capacity(params.len());
@@ -929,11 +930,11 @@ impl TypeChecker {
                         Some(te) => self.lower_type_expr(te, &no_tp)?,
                         None => self.fresh_ty(Constraint::Any),
                     };
-                    inner_env.insert(p.name.clone(), EnvEntry::Local(ty.clone()));
+                    inner_env.insert(p.name.clone(), ty.clone());
                     param_tys.push(ty.clone());
                     typed_params.push((p.name.clone(), ty));
                 }
-                let (typed_body, body_ty) = self.check_body(body, &inner_env)?;
+                let (typed_body, body_ty) = self.check_body(body, &mut inner_env)?;
                 let final_ret = if let Some(ann) = ret_ty {
                     let expected = self.lower_type_expr(ann, &no_tp)?;
                     self.unify(&expected, &body_ty, span)?;
@@ -992,6 +993,7 @@ impl TypeChecker {
                 let tcallee = if matches!(&callee.node, Expr::Var(s) if s == "-")
                     && args.len() == 1
                     && !env.contains_key("-")
+                    && !self.global_env.contains_key("-")
                 {
                     let (bty, type_args) = self.instantiate_builtin(Builtin::Neg);
                     TypedExpr {
@@ -1034,15 +1036,17 @@ impl TypeChecker {
         &mut self,
         name: &str,
         span: Span,
-        env: &HashMap<String, EnvEntry>,
+        env: &ScopeMap<String, Type>,
     ) -> Result<TypedExpr, CompileError> {
-        if let Some(entry) = env.get(name) {
+        if let Some(ty) = env.get(name) {
+            return Ok(TypedExpr {
+                kind: TypedExprKind::LocalVar(name.to_string()),
+                ty: ty.clone(),
+                span,
+            });
+        }
+        if let Some(entry) = self.global_env.get(name) {
             match entry {
-                EnvEntry::Local(ty) => Ok(TypedExpr {
-                    kind: TypedExprKind::LocalVar(name.to_string()),
-                    ty: ty.clone(),
-                    span,
-                }),
                 EnvEntry::SameSccDefn { name, ty } => Ok(TypedExpr {
                     kind: TypedExprKind::DefnRef {
                         name: name.clone(),
@@ -1052,7 +1056,7 @@ impl TypeChecker {
                     span,
                 }),
                 EnvEntry::PolyDefn { name, scheme } => {
-                    let (ty, type_args) = self.instantiate(scheme);
+                    let (ty, type_args) = instantiate_scheme(&mut self.vars, scheme);
                     Ok(TypedExpr {
                         kind: TypedExprKind::DefnRef {
                             name: name.clone(),
@@ -1063,7 +1067,7 @@ impl TypeChecker {
                     })
                 }
                 EnvEntry::Ctor { kind, scheme } => {
-                    let (ty, type_args) = self.instantiate(scheme);
+                    let (ty, type_args) = instantiate_scheme(&mut self.vars, scheme);
                     let expr_kind = match kind {
                         CtorKind::Record { record_name } => TypedExprKind::RecordCtorRef {
                             record_name: record_name.clone(),
