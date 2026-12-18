@@ -7,8 +7,10 @@ const STD_OPTION: &str = include_str!("../std/option.wilo");
 const STD_RESULT: &str = include_str!("../std/result.wilo");
 const STD_VEC: &str = include_str!("../std/vec.wilo");
 const STD_ORDMAP: &str = include_str!("../std/ordmap.wilo");
+const STD_HASHMAP: &str = include_str!("../std/hashmap.wilo");
 const EXAMPLE_VEC: &str = include_str!("../examples/vec.wilo");
 const EXAMPLE_ORDMAP: &str = include_str!("../examples/ordmap.wilo");
+const EXAMPLE_HASHMAP: &str = include_str!("../examples/hashmap.wilo");
 
 fn compile_with_std(app_src: &str) -> String {
     compile_sources_to_wat(&[
@@ -660,5 +662,329 @@ fn example_ordmap_runs() {
     let wat = compile_with_ordmap(EXAMPLE_ORDMAP);
     if let Some(stdout) = run_wat_if_wasmtime(&wat) {
         assert_eq!(stdout, "RFC7_OK\n");
+    }
+}
+
+fn compile_with_hashmap(app_src: &str) -> String {
+    compile_sources_to_wat(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/hashmap.wilo", STD_HASHMAP),
+        ("app.wilo", app_src),
+    ])
+    .unwrap_or_else(|e| panic!("compile failed:\n{}", e.format()))
+}
+
+#[test]
+fn hashmap_empty_single_scale_persistence_and_invariants() {
+    let src = r#"
+        (defn assert-hamt-node [node ^bool is-root] -> i64
+          (match node
+            [(HashEmpty)
+             (assert is-root)
+             0]
+            [(HashLeaf _ _ _) 1]
+            [(HashBitmap bitmap children)
+             (let [n (array-len children)]
+               (assert (= n (i32->i64-u (popcnt bitmap))))
+               (assert (> n 0))
+               (if (= n 1)
+                 (match (array-get children 0)
+                   [(HashBitmap _ _) nil]
+                   [_ (assert false)])
+                 nil)
+               (letrec [loop (fn [^i64 i ^i64 acc] -> i64
+                               (if (= i n)
+                                 acc
+                                 (loop (+ i 1) (+ acc (assert-hamt-node (array-get children i) false)))))]
+                 (loop 0 0)))]
+            [(HashCollision _ entries)
+             (let [n (array-len entries)]
+               (assert (>= n 2))
+               n)]))
+
+        (defn assert-hamt [m ^i64 expected-len]
+          (assert (= (hashmap-len m) expected-len))
+          (assert (= (hashmap-empty? m) (= expected-len 0)))
+          (match m
+            [(HashMap _ root)
+             (assert (= (assert-hamt-node root true) expected-len))]))
+
+        (defn insert-range [^i64 i ^i64 n m]
+          (if (= i n)
+            m
+            ;; 1103 is coprime to 2000
+            (let [k (% (* i 1103) n)]
+              (insert-range (+ i 1) n (hashmap-set m k (+ (* k 3) 1))))))
+
+        (defn remove-even [^i64 i ^i64 n m]
+          (if (>= i n) m (remove-even (+ i 2) n (hashmap-remove m i))))
+
+        (defn remove-all [^i64 i ^i64 n m]
+          (if (= i n) m (remove-all (+ i 1) n (hashmap-remove m i))))
+
+        (defn main []
+          (let [e (as (HashMap i64 i64) (hashmap-empty))]
+            (assert-hamt e 0)
+            (assert (option-none? (hashmap-get e 1)))
+            (assert (not (hashmap-contains? e 1)))
+            (assert-hamt (hashmap-remove e 99) 0)
+
+            ;; Single insert / overwrite / remove
+            (let [s1 (hashmap-set e 10 100)
+                  s2 (hashmap-set s1 10 200)
+                  s3 (hashmap-remove s2 10)]
+              (assert-hamt s1 1)
+              (assert-hamt s2 1)
+              (assert-hamt s3 0)
+              (assert (= (option-unwrap-or (hashmap-get s1 10) -1) 100))
+              (assert (= (option-unwrap-or (hashmap-get s2 10) -1) 200))
+              (assert (not (hashmap-contains? s3 10))))
+
+            ;; Multi-level scale (n = 2000), deletions, and persistence snapshots
+            (let [n 2000
+                  m (insert-range 0 n e)
+                  m-missing (hashmap-remove m 99999)
+                  m-half (remove-even 0 n m)
+                  m-empty (remove-all 0 n m)]
+              (assert-hamt m n)
+              (assert-hamt m-missing n)
+              (assert-hamt m-half 1000)
+              (assert-hamt m-empty 0)
+              ;; Verify every key in m, m-half, and m-empty
+              (letrec [check (fn [^i64 i]
+                               (if (= i n)
+                                 nil
+                                 (do
+                                   (assert (= (option-unwrap-or (hashmap-get m i) -1) (+ (* i 3) 1)))
+                                   (assert (option-none? (hashmap-get m-empty i)))
+                                   (if (= (% i 2) 0)
+                                     (assert (option-none? (hashmap-get m-half i)))
+                                     (assert (= (option-unwrap-or (hashmap-get m-half i) -1) (+ (* i 3) 1))))
+                                   (check (+ i 1)))))]
+                (check 0)))
+            (println "HAMT_OK")))
+    "#;
+    let wat = compile_with_hashmap(src);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "HAMT_OK\n");
+    }
+}
+
+#[test]
+fn hashmap_collisions_and_deep_contraction() {
+    let src = r#"
+        (defn main []
+          ;; Forced identical 64-bit hash `h` exercising collision bucket lifecycle
+          (let [h 305419896
+                h-other (bit-xor h (shl 1 60)) ;; differs only at top shift = 60
+                h-bit31 (shl 1 31)             ;; exercises bit 31 (sign bit of i32) at shift = 0
+                h-bit0 1]
+            ;; 1 -> 2 promotion into HashCollision
+            (match (hashmap--insert (HashEmpty) 0 h "k1" 1)
+              [(tuple n1 ins1)
+               (assert ins1)
+               (match (hashmap--insert n1 0 h "k2" 2)
+                 [(tuple n2 ins2)
+                  (assert ins2)
+                  (match n2
+                    [(HashCollision ch entries)
+                     (assert (= ch h))
+                     (assert (= (array-len entries) 2))]
+                    [_ (assert false)])
+                  ;; 3-key append, overwrite, missing-key lookup & remove
+                  (match (hashmap--insert n2 0 h "k3" 3)
+                    [(tuple n3 ins3)
+                     (assert ins3)
+                     (assert (= (option-unwrap-or (hashmap--get n3 0 h "k1") -1) 1))
+                     (assert (= (option-unwrap-or (hashmap--get n3 0 h "k2") -1) 2))
+                     (assert (= (option-unwrap-or (hashmap--get n3 0 h "k3") -1) 3))
+                     (assert (option-none? (hashmap--get n3 0 h "missing")))
+                     (assert (option-none? (hashmap--get n3 0 h-other "k1")))
+                     (match (hashmap--insert n3 0 h "k2" 22)
+                       [(tuple n3u ins3u)
+                        (assert (not ins3u))
+                        (assert (= (option-unwrap-or (hashmap--get n3u 0 h "k2") -1) 22))
+                        ;; fold, map-values, to-array on HashCollision
+                        (let [sum (hashmap--fold (fn [^i64 acc _ ^i64 v] (+ acc v)) 0 n3u)
+                              doubled (hashmap--map-values (fn [_ ^i64 v] (* v 2)) n3u)
+                              arr (hashmap--to-array doubled)]
+                          (assert (= sum 26))
+                          (assert (= (array-len arr) 3))
+                          (assert (= (option-unwrap-or (hashmap--get doubled 0 h "k2") -1) 44)))
+                        ;; Separating HashCollision from a distinct-hash HashLeaf at shift = 60
+                        (match (hashmap--insert n3u 0 h-other "other" 99)
+                          [(tuple sep ins-sep)
+                           (assert ins-sep)
+                           (assert (= (option-unwrap-or (hashmap--get sep 0 h "k1") -1) 1))
+                           (assert (= (option-unwrap-or (hashmap--get sep 0 h-other "other") -1) 99))
+                           ;; Removing "other" must collapse all 12 intermediate single-child bitmaps back to HashCollision
+                           (match (hashmap--remove sep 0 h-other "other")
+                             [(tuple back rem-back)
+                              (assert rem-back)
+                              (match back
+                                [(HashCollision _ entries) (assert (= (array-len entries) 3))]
+                                [_ (assert false)])])])
+                        ;; Removing missing key is a no-op
+                        (match (hashmap--remove n3u 0 h "nope")
+                          [(tuple _ rem-nope) (assert (not rem-nope))])
+                        ;; Remove 3 -> 2 -> 1 (HashLeaf) -> 0 (HashEmpty)
+                        (match (hashmap--remove n3u 0 h "k1")
+                          [(tuple r2 rem2)
+                           (assert rem2)
+                           (match r2
+                             [(HashCollision _ entries) (assert (= (array-len entries) 2))]
+                             [_ (assert false)])
+                           (match (hashmap--remove r2 0 h "k3")
+                             [(tuple r1 rem1)
+                              (assert rem1)
+                              (match r1
+                                [(HashLeaf lh lk lv)
+                                 (assert (= lh h))
+                                 (assert (= lk "k2"))
+                                 (assert (= lv 22))]
+                                [_ (assert false)])
+                              (match (hashmap--remove r1 0 h "k2")
+                                [(tuple r0 rem0)
+                                 (assert rem0)
+                                 (match r0
+                                   [(HashEmpty) nil]
+                                   [_ (assert false)])])])])])])])])
+
+            ;; Deep leaf-leaf separation at shift = 60 & contraction back to single HashLeaf
+            (match (hashmap--insert (HashLeaf h "a" 1) 0 h-other "b" 2)
+              [(tuple deep ins)
+               (assert ins)
+               (assert (= (option-unwrap-or (hashmap--get deep 0 h "a") -1) 1))
+               (assert (= (option-unwrap-or (hashmap--get deep 0 h-other "b") -1) 2))
+               (match (hashmap--remove deep 0 h-other "b")
+                 [(tuple collapsed rem)
+                  (assert rem)
+                  (match collapsed
+                    [(HashLeaf _ lk lv)
+                     (assert (= lk "a"))
+                     (assert (= lv 1))]
+                    [_ (assert false)])])])
+
+            ;; Bit 31 (sign bit of i32) ordering vs bit 0 in hashmap--two
+            (match (hashmap--insert (HashLeaf h-bit0 "lo" 1) 0 h-bit31 "hi" 2)
+              [(tuple m31 ins31)
+               (assert ins31)
+               (assert (= (option-unwrap-or (hashmap--get m31 0 h-bit0 "lo") -1) 1))
+               (assert (= (option-unwrap-or (hashmap--get m31 0 h-bit31 "hi") -1) 2))])
+            (println "COLLISION_OK")))
+    "#;
+    let wat = compile_with_hashmap(src);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "COLLISION_OK\n");
+    }
+}
+
+#[test]
+fn hashmap_polymorphism_conversions_and_macro() {
+    let src = r#"
+        ;; User record sharing HashMap's field names must not cause ambiguity
+        (defrecord OtherHash [^i64 len ^i64 root])
+
+        (defn main []
+          (let [oh (OtherHash 3 4)]
+            (assert (= (+ (get oh len) (get oh root)) 7)))
+
+          ;; All 7 Hash key types
+          (let [mi32 (hashmap 1i32 "a" 2i32 "b" -1i32 "c")
+                mi64 (hashmap 10 1 20 2)
+                mbool (hashmap true 10 false 20 true 30)
+                mchar (hashmap \a 1 \z 26)
+                munit (hashmap nil 42)
+                mstr (hashmap "x" 1 "y" 2)
+                mbytes (hashmap (bytes-from-str "k1") 100 (bytes-from-str "k2") 200)]
+            (assert (= (option-unwrap-or (hashmap-get mi32 -1i32) "") "c"))
+            (assert (= (option-unwrap-or (hashmap-get mi64 20) -1) 2))
+            (assert (= (hashmap-len mbool) 2))
+            (assert (= (option-unwrap-or (hashmap-get mbool true) -1) 30))
+            (assert (= (option-unwrap-or (hashmap-get mbool false) -1) 20))
+            (assert (= (option-unwrap-or (hashmap-get mchar \z) -1) 26))
+            (assert (= (hashmap-len munit) 1))
+            (assert (= (option-unwrap-or (hashmap-get munit nil) -1) 42))
+            (assert (= (hashmap-len (hashmap-remove munit nil)) 0))
+            (assert (= (option-unwrap-or (hashmap-get mstr "x") -1) 1))
+            (assert (= (option-unwrap-or (hashmap-get mbytes (bytes-from-str "k2")) -1) 200)))
+
+          ;; unit, closure, and nested HashMap values
+          (let [mu (hashmap 1 nil 2 nil 3 nil)
+                mfn (hashmap 1 (fn [^i64 x] (+ x 1)) 2 (fn [^i64 x] (* x 10)))
+                mn (hashmap "outer" (hashmap "inner" 77))]
+            (assert (= (hashmap-len mu) 3))
+            (assert (hashmap-contains? mu 2))
+            (let [cnt (hashmap-fold (fn [^i64 acc _k _v] (+ acc 1)) 0 mu)]
+              (assert (= cnt 3)))
+            (let [f (option-unwrap-or (hashmap-get mfn 2) (fn [^i64 x] x))]
+              (assert (= (f 5) 50)))
+            (let [inner (option-unwrap-or (hashmap-get mn "outer") (hashmap-empty))]
+              (assert (= (option-unwrap-or (hashmap-get inner "inner") -1) 77))))
+
+          ;; Macro: empty and duplicate last-wins
+          (let [me (as (HashMap str i64) (hashmap))
+                md (hashmap "a" 1 "b" 2 "a" 99 "b" 88)]
+            (assert (hashmap-empty? me))
+            (assert (= (hashmap-len md) 2))
+            (assert (= (option-unwrap-or (hashmap-get md "a") -1) 99))
+            (assert (= (option-unwrap-or (hashmap-get md "b") -1) 88)))
+
+          ;; map-values, from-array, to-array round-trip (last duplicate wins)
+          (let [pairs (array (tuple 3 30) (tuple 1 10) (tuple 2 20) (tuple 1 100))
+                mf (hashmap-from-array pairs)
+                mv (hashmap-map-values (fn [^i64 k ^i64 v] (+ k v)) mf)
+                arr (hashmap-to-array mv)
+                back (hashmap-from-array arr)]
+            (assert (= (hashmap-len mf) 3))
+            (assert (= (array-len arr) 3))
+            (assert (= (option-unwrap-or (hashmap-get back 1) -1) 101))
+            (assert (= (option-unwrap-or (hashmap-get back 2) -1) 22))
+            (assert (= (option-unwrap-or (hashmap-get back 3) -1) 33)))
+
+          ;; Empty to-array
+          (assert (= (array-len (hashmap-to-array (as (HashMap i64 i64) (hashmap-empty)))) 0))
+          (println "POLY_OK"))
+    "#;
+    let wat = compile_with_hashmap(src);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "POLY_OK\n");
+    }
+
+    // Odd-arity macro expansion error
+    let bad = r#"(defn main [] (let [m (hashmap "a" 1 "b")] nil))"#;
+    let err = compile_sources_to_wat(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/hashmap.wilo", STD_HASHMAP),
+        ("bad.wilo", bad),
+    ])
+    .unwrap_err();
+    assert_eq!(err.error.stage, "macro");
+
+    // expand_sources_to_source round-trip
+    let app = r#"
+        (defn main []
+          (let [m (hashmap 3 30 1 10 2 20)
+                s (hashmap-fold (fn [acc _ v] (+ acc v)) 0 m)]
+            (assert (= s 60))
+            (println "EXPAND_OK")))
+    "#;
+    let expanded = expand_sources_to_source(&[
+        ("std/option.wilo", STD_OPTION),
+        ("std/hashmap.wilo", STD_HASHMAP),
+        ("app.wilo", app),
+    ])
+    .unwrap_or_else(|e| panic!("expand failed:\n{}", e.format()));
+    let ewat = compile_to_wat(&expanded).unwrap_or_else(|e| panic!("re-compile failed:\n{e}"));
+    if let Some(stdout) = run_wat_if_wasmtime(&ewat) {
+        assert_eq!(stdout, "EXPAND_OK\n");
+    }
+}
+
+#[test]
+fn example_hashmap_runs() {
+    let wat = compile_with_hashmap(EXAMPLE_HASHMAP);
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "RFC11_OK\n");
     }
 }

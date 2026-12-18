@@ -52,6 +52,48 @@ impl<'a> WatEmitter<'a> {
         self.out.push('\n');
     }
 
+    pub(super) fn emit_hash_i64_helper(&mut self) {
+        self.out.push_str(
+            "  (func $hash_i64 (param $x i64) (result i64)\n\
+             \x20   (local.set $x (i64.xor (local.get $x) (i64.shr_u (local.get $x) (i64.const 30))))\n\
+             \x20   (local.set $x (i64.mul (local.get $x) (i64.const 0xbf58476d1ce4e5b9)))\n\
+             \x20   (local.set $x (i64.xor (local.get $x) (i64.shr_u (local.get $x) (i64.const 27))))\n\
+             \x20   (local.set $x (i64.mul (local.get $x) (i64.const 0x94d049bb133111eb)))\n\
+             \x20   (i64.xor (local.get $x) (i64.shr_u (local.get $x) (i64.const 31))))\n\n",
+        );
+    }
+
+    pub(super) fn emit_hash_str_helper(&mut self) {
+        self.emit_hash_byte_array("$hash_str", "$str");
+    }
+
+    pub(super) fn emit_hash_bytes_helper(&mut self) {
+        self.emit_hash_byte_array("$hash_bytes", "$bytes");
+    }
+
+    fn emit_hash_byte_array(&mut self, fname: &str, ty_name: &str) {
+        writeln!(
+            self.out,
+            "  (func {fname} (param $s (ref {ty_name})) (result i64)\n\
+             \x20   (local $h i64)\n\
+             \x20   (local $i i32)\n\
+             \x20   (local $len i32)\n\
+             \x20   (local.set $h (i64.const 0xcbf29ce484222325))\n\
+             \x20   (local.set $len (array.len (local.get $s)))\n\
+             \x20   (block $done\n\
+             \x20     (loop $loop\n\
+             \x20       (br_if $done (i32.ge_u (local.get $i) (local.get $len)))\n\
+             \x20       (local.set $h\n\
+             \x20         (i64.mul\n\
+             \x20           (i64.xor (local.get $h) (i64.extend_i32_u (array.get_u {ty_name} (local.get $s) (local.get $i))))\n\
+             \x20           (i64.const 0x100000001b3)))\n\
+             \x20       (local.set $i (i32.add (local.get $i) (i32.const 1)))\n\
+             \x20       (br $loop)))\n\
+             \x20   (return_call $hash_i64 (local.get $h)))\n"
+        )
+        .unwrap();
+    }
+
     pub(super) fn emit_array_helper(&mut self, helper: ArrayHelper) {
         let fname = array_helper_name(helper);
         match helper {
@@ -62,6 +104,8 @@ impl<'a> WatEmitter<'a> {
             ArrayHelper::Slice(target) => self.emit_array_slice(&fname, target),
             ArrayHelper::Concat(target) => self.emit_array_concat(&fname, target),
             ArrayHelper::Push(target) => self.emit_array_push(&fname, target),
+            ArrayHelper::Insert(target) => self.emit_array_insert(&fname, target),
+            ArrayHelper::Remove(target) => self.emit_array_remove(&fname, target),
         }
     }
 
@@ -438,6 +482,137 @@ impl<'a> WatEmitter<'a> {
                 writeln!(
                     self.out,
                     "    (struct.new {arr_ty} (i32.wrap_i64 (local.get $total))))\n"
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    fn emit_trap_unless_valid_insert_index(&mut self, idx: &str, len_i64: &str) {
+        writeln!(
+            self.out,
+            "    (if (i32.or (i64.lt_s (local.get {idx}) (i64.const 0)) (i64.gt_s (local.get {idx}) (local.get {len_i64})))\n\
+             \x20     (then (unreachable)))"
+        )
+        .unwrap();
+    }
+
+    fn emit_array_insert(&mut self, fname: &str, target: ArrayTarget) {
+        let arr_ty = array_type_name(target);
+        let len_a = array_len_expr(target, "$a");
+        match target {
+            ArrayTarget::Typed(ArrayId(id)) => {
+                let elem_ty = format_val_type(self.module.arrays[id].elem_wasm);
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref {arr_ty})) (param $idx i64) (param $val {elem_ty}) (result (ref {arr_ty}))\n\
+                     \x20   (local $la i32)\n\
+                     \x20   (local $len64 i64)\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local $i i32)\n\
+                     \x20   (local $dst (ref null {arr_ty}))\n\
+                     \x20   (local.set $la {len_a})\n\
+                     \x20   (local.set $len64 (i64.extend_i32_u (local.get $la)))"
+                )
+                .unwrap();
+                self.emit_trap_unless_valid_insert_index("$idx", "$len64");
+                writeln!(
+                    self.out,
+                    "    (local.set $total (i64.add (local.get $len64) (i64.const 1)))"
+                )
+                .unwrap();
+                self.emit_trap_if_len_overflow("$total");
+                writeln!(
+                    self.out,
+                    "    (local.set $i (i32.wrap_i64 (local.get $idx)))"
+                )
+                .unwrap();
+                self.emit_array_alloc(id, "(i32.wrap_i64 (local.get $total))");
+                self.emit_array_copy(id, "(i32.const 0)", "$a", "(i32.const 0)", "(local.get $i)");
+                writeln!(
+                    self.out,
+                    "    (array.set {arr_ty} (ref.as_non_null (local.get $dst)) (local.get $i) (local.get $val))"
+                )
+                .unwrap();
+                self.emit_array_copy(
+                    id,
+                    "(i32.add (local.get $i) (i32.const 1))",
+                    "$a",
+                    "(local.get $i)",
+                    "(i32.sub (local.get $la) (local.get $i))",
+                );
+                writeln!(self.out, "    (ref.as_non_null (local.get $dst)))\n").unwrap();
+            }
+            ArrayTarget::Unit => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref {arr_ty})) (param $idx i64) (result (ref {arr_ty}))\n\
+                     \x20   (local $len64 i64)\n\
+                     \x20   (local $total i64)\n\
+                     \x20   (local.set $len64 (i64.extend_i32_u {len_a}))"
+                )
+                .unwrap();
+                self.emit_trap_unless_valid_insert_index("$idx", "$len64");
+                writeln!(
+                    self.out,
+                    "    (local.set $total (i64.add (local.get $len64) (i64.const 1)))"
+                )
+                .unwrap();
+                self.emit_trap_if_len_overflow("$total");
+                writeln!(
+                    self.out,
+                    "    (struct.new {arr_ty} (i32.wrap_i64 (local.get $total))))\n"
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    fn emit_array_remove(&mut self, fname: &str, target: ArrayTarget) {
+        let arr_ty = array_type_name(target);
+        let len_a = array_len_expr(target, "$a");
+        match target {
+            ArrayTarget::Typed(ArrayId(id)) => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref {arr_ty})) (param $idx i64) (result (ref {arr_ty}))\n\
+                     \x20   (local $la i32)\n\
+                     \x20   (local $new_len i32)\n\
+                     \x20   (local $i i32)\n\
+                     \x20   (local $dst (ref null {arr_ty}))\n\
+                     \x20   (local.set $la {len_a})"
+                )
+                .unwrap();
+                self.emit_trap_unless_valid_index("$idx", "(local.get $la)");
+                writeln!(
+                    self.out,
+                    "    (local.set $i (i32.wrap_i64 (local.get $idx)))\n\
+                     \x20   (local.set $new_len (i32.sub (local.get $la) (i32.const 1)))"
+                )
+                .unwrap();
+                self.emit_array_alloc(id, "(local.get $new_len)");
+                self.emit_array_copy(id, "(i32.const 0)", "$a", "(i32.const 0)", "(local.get $i)");
+                self.emit_array_copy(
+                    id,
+                    "(local.get $i)",
+                    "$a",
+                    "(i32.add (local.get $i) (i32.const 1))",
+                    "(i32.sub (local.get $new_len) (local.get $i))",
+                );
+                writeln!(self.out, "    (ref.as_non_null (local.get $dst)))\n").unwrap();
+            }
+            ArrayTarget::Unit => {
+                writeln!(
+                    self.out,
+                    "  (func {fname} (param $a (ref {arr_ty})) (param $idx i64) (result (ref {arr_ty}))\n\
+                     \x20   (local $la i32)\n\
+                     \x20   (local.set $la {len_a})"
+                )
+                .unwrap();
+                self.emit_trap_unless_valid_index("$idx", "(local.get $la)");
+                writeln!(
+                    self.out,
+                    "    (struct.new {arr_ty} (i32.sub (local.get $la) (i32.const 1))))\n"
                 )
                 .unwrap();
             }

@@ -6,7 +6,7 @@ Wilo is a statically typed, purely immutable, Clojure-style functional programmi
 
 ## Why Wilo?
 
-- **Statically typed, Lisp syntax:** Constrained Rank-1 Hindley-Milner type inference (`Num`, `Int`, `Float`, `Ord`, `Eq`) with optional `^Type` / `-> Type` annotations and exhaustive pattern matching.
+- **Statically typed, Lisp syntax:** Constrained Rank-1 Hindley-Milner type inference (`Num`, `Int`, `Float`, `Ord`, `Eq`, `Hash`) with optional `^Type` / `-> Type` annotations and exhaustive pattern matching.
 - **Zero boxing on WasmGC:** Polymorphism is compiled via full monomorphization from `main`. Closures, tuples, records, and recursive ADTs live unboxed on the WasmGC heap (`rec`, `sub`, `struct`, `br_on_cast`) with zero-sized `unit` (`nil`) elided and proper tail calls (`return_call` / `return_call_ref`).
 - **Small, self-contained compiler:** Implemented in `std`-only Rust with no third-party crates, no LLVM, and no heavy SSA IR—emitting human-readable `.wat` directly.
 
@@ -106,7 +106,7 @@ Source (.wilo)
 ### Repository Layout
 
 - [`src/`](src/) — Compiler library (`lib.rs`) and CLI (`main.rs`)
-- [`std/`](std/) — Pure-Wilo standard library modules (`option.wilo`, `result.wilo`, `vec.wilo`, `ordmap.wilo`), passed alongside user files (e.g. `wilo run std/option.wilo std/vec.wilo examples/vec.wilo`)
+- [`std/`](std/) — Pure-Wilo standard library modules (`option.wilo`, `result.wilo`, `vec.wilo`, `ordmap.wilo`, `hashmap.wilo`), passed alongside user files (e.g. `wilo run std/option.wilo std/vec.wilo examples/vec.wilo`)
 - [`docs/rfcs/`](docs/rfcs/) — Language and compiler architecture RFCs
 - [`examples/`](examples/) — Runnable `.wilo` example programs
 - [`bench/`](bench/) — WasmGC benchmark suite and Python runner (`bench/bench.py`)
@@ -127,7 +127,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-8: `bytes` and Freeze-on-Exit `bytes-builder`](docs/rfcs/rfc-8.md) — Implemented
 - [RFC-9: Minimal WASI Preview 1 File I/O (`fs--*` & `std/fs.wilo`)](docs/rfcs/rfc-9.md) — Draft
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
-- [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Draft
+- [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
 ## Contributing
 

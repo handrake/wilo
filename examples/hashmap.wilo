@@ -1,0 +1,15 @@
+;; Run with: wilo run std/option.wilo std/hashmap.wilo examples/hashmap.wilo
+
+(defn main []
+  (let [m0 (hashmap "alice" 10 "bob" 20 "carol" 30)
+        m1 (hashmap-set m0 "bob" 25)
+        m2 (hashmap-remove m1 "alice")
+        total (hashmap-fold (fn [acc _ v] (+ acc v)) 0 m2)]
+    ;; Persistent snapshot m0 is untouched
+    (assert (= (option-unwrap-or (hashmap-get m0 "bob") -1) 20))
+    (assert (= (option-unwrap-or (hashmap-get m1 "bob") -1) 25))
+    (assert (hashmap-contains? m0 "alice"))
+    (assert (not (hashmap-contains? m2 "alice")))
+    (assert (= (hashmap-len m2) 2))
+    (assert (= total 55))
+    (println "RFC11_OK")))

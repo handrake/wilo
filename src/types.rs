@@ -21,6 +21,7 @@ const MASK_FLOAT: u16 = BIT_F32 | BIT_F64;
 const MASK_NUM: u16 = MASK_INT | MASK_FLOAT;
 const MASK_ORD: u16 = MASK_NUM | BIT_CHAR | BIT_STR | BIT_BYTES;
 const MASK_EQ: u16 = MASK_ORD | BIT_BOOL | BIT_UNIT;
+const MASK_HASH: u16 = MASK_INT | BIT_BOOL | BIT_CHAR | BIT_UNIT | BIT_STR | BIT_BYTES;
 
 fn prim_bit(p: PrimType) -> u16 {
     match p {
@@ -49,6 +50,7 @@ impl Constraint {
     pub const NUM: Constraint = Constraint::Prims(MASK_NUM);
     pub const ORD: Constraint = Constraint::Prims(MASK_ORD);
     pub const EQ: Constraint = Constraint::Prims(MASK_EQ);
+    pub const HASH: Constraint = Constraint::Prims(MASK_HASH);
 
     pub fn intersect(self, other: Constraint) -> Option<Constraint> {
         match (self, other) {
@@ -129,6 +131,7 @@ impl fmt::Display for Constraint {
             Constraint::Prims(MASK_NUM) => write!(f, "Num"),
             Constraint::Prims(MASK_ORD) => write!(f, "Ord"),
             Constraint::Prims(MASK_EQ) => write!(f, "Eq"),
+            Constraint::Prims(MASK_HASH) => write!(f, "Hash"),
             Constraint::Prims(m) => {
                 let mut names = Vec::new();
                 for p in [
@@ -393,6 +396,20 @@ mod tests {
             Some(Constraint::ORD)
         );
         assert_eq!(Constraint::INT.intersect(Constraint::FLOAT), None);
+        assert_eq!(
+            Constraint::HASH.intersect(Constraint::EQ),
+            Some(Constraint::HASH)
+        );
+        assert_eq!(
+            Constraint::HASH.intersect(Constraint::INT),
+            Some(Constraint::INT)
+        );
+        assert_eq!(
+            Constraint::HASH.intersect(Constraint::NUM),
+            Some(Constraint::INT)
+        );
+        assert_eq!(Constraint::HASH.intersect(Constraint::FLOAT), None);
+        assert_eq!(Constraint::HASH.to_string(), "Hash");
     }
 
     #[test]
@@ -410,6 +427,18 @@ mod tests {
         assert!(Constraint::Any.allows_prim(PrimType::BytesBuilder));
         assert!(!Constraint::EQ.allows_prim(PrimType::BytesBuilder));
         assert!(!Constraint::ORD.allows_prim(PrimType::BytesBuilder));
+        assert!(Constraint::HASH.allows_prim(PrimType::I32));
+        assert!(Constraint::HASH.allows_prim(PrimType::I64));
+        assert!(Constraint::HASH.allows_prim(PrimType::Bool));
+        assert!(Constraint::HASH.allows_prim(PrimType::Char));
+        assert!(Constraint::HASH.allows_prim(PrimType::Unit));
+        assert!(Constraint::HASH.allows_prim(PrimType::Str));
+        assert!(Constraint::HASH.allows_prim(PrimType::Bytes));
+        assert!(!Constraint::HASH.allows_prim(PrimType::F32));
+        assert!(!Constraint::HASH.allows_prim(PrimType::F64));
+        assert!(!Constraint::HASH.allows_prim(PrimType::BytesBuilder));
+        assert!(!Constraint::HASH.allows_non_prim());
+        assert_eq!(Constraint::HASH.default_prim(), None);
         assert!(Constraint::Any.allows_non_prim());
         assert!(!Constraint::EQ.allows_non_prim());
 

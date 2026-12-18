@@ -780,6 +780,40 @@ impl<'a> WatEmitter<'a> {
                 self.indent(indent);
                 self.out.push_str("i32.eqz\n");
             }
+            Builtin::Hash => match operand_ty {
+                ConcreteType::I64 => {
+                    self.emit_expr(&args[0], false, nullable_locals, indent);
+                    self.indent(indent);
+                    let op = if in_tail { "return_call" } else { "call" };
+                    writeln!(self.out, "{op} $hash_i64").unwrap();
+                }
+                ConcreteType::I32 | ConcreteType::Bool | ConcreteType::Char => {
+                    self.emit_expr(&args[0], false, nullable_locals, indent);
+                    self.indent(indent);
+                    self.out.push_str("i64.extend_i32_u\n");
+                    self.indent(indent);
+                    let op = if in_tail { "return_call" } else { "call" };
+                    writeln!(self.out, "{op} $hash_i64").unwrap();
+                }
+                ConcreteType::Unit => {
+                    self.emit_expr(&args[0], false, nullable_locals, indent);
+                    self.indent(indent);
+                    self.out.push_str("i64.const 0\n");
+                }
+                ConcreteType::Str => {
+                    self.emit_expr(&args[0], false, nullable_locals, indent);
+                    self.indent(indent);
+                    let op = if in_tail { "return_call" } else { "call" };
+                    writeln!(self.out, "{op} $hash_str").unwrap();
+                }
+                ConcreteType::Bytes => {
+                    self.emit_expr(&args[0], false, nullable_locals, indent);
+                    self.indent(indent);
+                    let op = if in_tail { "return_call" } else { "call" };
+                    writeln!(self.out, "{op} $hash_bytes").unwrap();
+                }
+                _ => unreachable!("invalid operand type for hash: {operand_ty}"),
+            },
             Builtin::CharToI32 => {
                 self.emit_expr(&args[0], false, nullable_locals, indent);
             }

@@ -691,7 +691,9 @@ impl<'a> Lowerer<'a> {
             | Builtin::ArraySet
             | Builtin::ArraySlice
             | Builtin::ArrayConcat
-            | Builtin::ArrayPush => {
+            | Builtin::ArrayPush
+            | Builtin::ArrayInsert
+            | Builtin::ArrayRemove => {
                 let elem_cty = &concrete_args[0];
                 let target = self.intern_array_target(elem_cty)?;
                 let helper = match builtin {
@@ -705,6 +707,8 @@ impl<'a> Lowerer<'a> {
                     Builtin::ArraySlice => ArrayHelper::Slice(target),
                     Builtin::ArrayConcat => ArrayHelper::Concat(target),
                     Builtin::ArrayPush => ArrayHelper::Push(target),
+                    Builtin::ArrayInsert => ArrayHelper::Insert(target),
+                    Builtin::ArrayRemove => ArrayHelper::Remove(target),
                     _ => unreachable!(),
                 };
                 self.register_array_helper(helper);
@@ -768,6 +772,24 @@ impl<'a> Lowerer<'a> {
                         | Builtin::BytesBuilderFreeze
                 ) {
                     self.uses_bytes_builder = true;
+                }
+                if builtin == Builtin::Hash {
+                    match operand_ty {
+                        ConcreteType::I32
+                        | ConcreteType::I64
+                        | ConcreteType::Bool
+                        | ConcreteType::Char => self.uses_hash_i64 = true,
+                        ConcreteType::Str => {
+                            self.uses_hash_str = true;
+                            self.uses_strings = true;
+                        }
+                        ConcreteType::Bytes => {
+                            self.uses_hash_bytes = true;
+                            self.uses_bytes = true;
+                        }
+                        ConcreteType::Unit => {}
+                        _ => unreachable!("invalid operand type for hash: {operand_ty}"),
+                    }
                 }
                 Ok(LoweredExpr {
                     kind: LoweredExprKind::BuiltinOp {
