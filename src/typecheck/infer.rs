@@ -5,7 +5,7 @@ use crate::scope::ScopeMap;
 use crate::span::{CompileError, Span, Spanned};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
-use super::scc::compute_sccs;
+use super::scc::{compute_sccs, tarjan_sccs};
 use super::{
     Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedDefn, TypedExpr, TypedExprKind,
     TypedLetRecBinding, TypedMatchArm, TypedPattern, TypedProgram, TypedRecordDef, TypedVariantDef,
@@ -203,6 +203,61 @@ impl TypeChecker {
             );
         }
 
+        // Pass 4: reject non-regular recursive types whose type arguments grow across
+        // a cycle (direct or mutual), which would otherwise diverge during monomorphization.
+        self.check_recursive_types(program)?;
+
+        Ok(())
+    }
+
+    fn check_recursive_types(&self, program: &Program) -> Result<(), CompileError> {
+        let mut order = Vec::with_capacity(program.records.len() + program.adts.len());
+        let mut deps: HashMap<String, Vec<String>> = HashMap::new();
+        for rec in &program.records {
+            order.push(rec.name.clone());
+            let mut refs = Vec::new();
+            for (_, fty) in &self.records[&rec.name].fields {
+                collect_named_type_refs(fty, &mut refs);
+            }
+            deps.insert(rec.name.clone(), refs);
+        }
+        for adt in &program.adts {
+            order.push(adt.name.clone());
+            let mut refs = Vec::new();
+            for v in &self.adts[&adt.name].variants {
+                for fty in &v.fields {
+                    collect_named_type_refs(fty, &mut refs);
+                }
+            }
+            deps.insert(adt.name.clone(), refs);
+        }
+
+        let sccs = tarjan_sccs(&order, &deps);
+        let mut scc_of: HashMap<&str, usize> = HashMap::with_capacity(order.len());
+        for (idx, scc) in sccs.iter().enumerate() {
+            for name in scc {
+                scc_of.insert(name.as_str(), idx);
+            }
+        }
+
+        for rec in &program.records {
+            let caller_scc = scc_of[rec.name.as_str()];
+            let typed = &self.records[&rec.name];
+            for (ast_f, (_, fty)) in rec.fields.iter().zip(&typed.fields) {
+                check_non_growing_recursive_args(&rec.name, caller_scc, fty, &scc_of, ast_f.span)?;
+            }
+        }
+        for adt in &program.adts {
+            let caller_scc = scc_of[adt.name.as_str()];
+            let typed = &self.adts[&adt.name];
+            for (ast_v, tv) in adt.variants.iter().zip(&typed.variants) {
+                for fty in &tv.fields {
+                    check_non_growing_recursive_args(
+                        &adt.name, caller_scc, fty, &scc_of, ast_v.span,
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1104,6 +1159,86 @@ impl TypeChecker {
                 format!("unbound identifier `{name}`"),
                 span,
             ))
+        }
+    }
+}
+
+fn collect_named_type_refs(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        Type::Prim(_) | Type::Var(_) => {}
+        Type::Array(elem) => collect_named_type_refs(elem, out),
+        Type::Tuple(elems) => {
+            for e in elems {
+                collect_named_type_refs(e, out);
+            }
+        }
+        Type::Func(params, ret) => {
+            for p in params {
+                collect_named_type_refs(p, out);
+            }
+            collect_named_type_refs(ret, out);
+        }
+        Type::Named(name, args) => {
+            out.push(name.clone());
+            for a in args {
+                collect_named_type_refs(a, out);
+            }
+        }
+    }
+}
+
+fn contains_type_var(ty: &Type) -> bool {
+    match ty {
+        Type::Var(_) => true,
+        Type::Prim(_) => false,
+        Type::Array(elem) => contains_type_var(elem),
+        Type::Tuple(elems) | Type::Named(_, elems) => elems.iter().any(contains_type_var),
+        Type::Func(params, ret) => params.iter().any(contains_type_var) || contains_type_var(ret),
+    }
+}
+
+fn check_non_growing_recursive_args(
+    caller: &str,
+    caller_scc: usize,
+    ty: &Type,
+    scc_of: &HashMap<&str, usize>,
+    span: Span,
+) -> Result<(), CompileError> {
+    match ty {
+        Type::Prim(_) | Type::Var(_) => Ok(()),
+        Type::Array(elem) => {
+            check_non_growing_recursive_args(caller, caller_scc, elem, scc_of, span)
+        }
+        Type::Tuple(elems) => {
+            for e in elems {
+                check_non_growing_recursive_args(caller, caller_scc, e, scc_of, span)?;
+            }
+            Ok(())
+        }
+        Type::Func(params, ret) => {
+            for p in params {
+                check_non_growing_recursive_args(caller, caller_scc, p, scc_of, span)?;
+            }
+            check_non_growing_recursive_args(caller, caller_scc, ret, scc_of, span)
+        }
+        Type::Named(callee, args) => {
+            if scc_of.get(callee.as_str()).copied() == Some(caller_scc) {
+                for arg in args {
+                    if !matches!(arg, Type::Var(_)) && contains_type_var(arg) {
+                        return Err(CompileError::new(
+                            "type",
+                            format!(
+                                "non-regular recursive type `{caller}`: recursive reference `{ty}` passes a compound type argument containing a type parameter (`{arg}`)"
+                            ),
+                            span,
+                        ));
+                    }
+                }
+            }
+            for arg in args {
+                check_non_growing_recursive_args(caller, caller_scc, arg, scc_of, span)?;
+            }
+            Ok(())
         }
     }
 }

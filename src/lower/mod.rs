@@ -8,6 +8,8 @@ use crate::span::CompileError;
 use crate::typecheck::{Builtin, TypedProgram};
 use crate::types::ConcreteType;
 
+pub const MAX_TYPE_EXPANSION_DEPTH: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SigId(pub usize);
 
@@ -422,6 +424,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) record_ctor_wrapper_cache: HashMap<RecordId, (SubtypeId, FuncId)>,
     pub(super) variant_ctor_wrapper_cache: HashMap<(AdtId, usize), (SubtypeId, FuncId)>,
     pub(super) lambda_counter: usize,
+    pub(super) type_depth: usize,
 }
 
 impl<'a> Lowerer<'a> {
@@ -459,6 +462,7 @@ impl<'a> Lowerer<'a> {
             record_ctor_wrapper_cache: HashMap::new(),
             variant_ctor_wrapper_cache: HashMap::new(),
             lambda_counter: 0,
+            type_depth: 0,
         }
     }
 

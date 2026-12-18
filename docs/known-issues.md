@@ -13,7 +13,7 @@ A live register of verified compiler bugs, runtime limitations, and specificatio
 | ID | Issue | Summary | Severity | Status | Component |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | `#001` | [Duplicate recursive array types](#001-duplicate-recursive-array-types) | Interning `(array T)` before `T` registers two distinct WasmGC array types for the same element | High | `resolved` | `lower/registry` |
-| `#002` | [Non-regular recursive generic types](#002-non-regular-recursive-generic-types) | Growing type arguments in recursive `deftype`/`defrecord` overflow the compiler stack | High | `open` | `typecheck`, `lower/registry` |
+| `#002` | [Non-regular recursive generic types](#002-non-regular-recursive-generic-types) | Growing type arguments in recursive `deftype`/`defrecord` overflow the compiler stack | High | `resolved` | `typecheck`, `lower/registry` |
 | `#003` | [Macro hygiene excludes `_` binders](#003-macro-hygiene-excludes-_-binders) | Template-introduced `_` in `let`, `fn`, `letrec`, and `defn` params captures caller's `_` | Medium | `open` | `macro_expand` |
 | `#004` | [Unchecked WASI `fd_write` output](#004-unchecked-wasi-fd_write-output) | Stdout helpers drop `errno` and ignore `nwritten`, risking silent data loss on partial writes | Medium | `open` | `emit_wat/runtime` |
 | `#005` | [`str-slice` breaks UTF-8 invariant](#005-str-slice-breaks-utf-8-invariant) | Byte-indexed slicing can split a multi-byte UTF-8 scalar value, contradicting RFC-8's `str` contract | Low | `spec-mismatch` | `emit_wat/runtime`, `RFC-3`/`RFC-8` |
@@ -70,7 +70,7 @@ Re-check `self.array_intern.get(elem)` immediately after `self.to_wasm_type(elem
 
 ## #002: Non-regular recursive generic types
 
-- **Status:** `open`
+- **Status:** `resolved` (rejected in `typecheck` via type-SCC non-growing argument check; bounded by `MAX_TYPE_EXPANSION_DEPTH` in `lower/registry`)
 - **Severity:** High
 - **Component:** `typecheck`, `lower/registry` (`src/lower/registry.rs`, lines 117–205)
 - **Verified:** Reproduced via `wilo build` (`5255d75`)

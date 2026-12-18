@@ -196,3 +196,45 @@ fn tail_call_100k_linked_list() {
         assert_eq!(stdout, "L");
     }
 }
+
+#[test]
+fn finite_permuting_and_closed_recursive_generic_types_compile() {
+    let src = r#"
+        ;; Parameter permutation: finite (2 instantiations)
+        (deftype Alt [a b]
+          (Stop)
+          (Step a (Alt b a)))
+
+        ;; Closed concrete type argument reset: finite
+        (deftype Reset [a]
+          (Base a)
+          (ToInts (Reset (array i64))))
+
+        ;; Non-SCC wrapper around a regular recursive reference
+        (deftype Wrap [a]
+          (MkWrap (array a)))
+        (deftype Boxed [a]
+          (Leaf a)
+          (Branch (Wrap (Boxed a))))
+
+        (defn main []
+          (let [alt (Step 10i64 (Step true (Stop)))
+                r (as (Reset bool) (ToInts (Base (array 1i64 2i64))))
+                b (Branch (MkWrap (array (Leaf 7i64))))
+                a-val (match alt
+                        [(Step n (Step flag (Stop))) (if flag n 0)]
+                        [_ 0])
+                r-val (match r
+                        [(ToInts (Base xs)) (array-len xs)]
+                        [_ 0])
+                b-val (match b
+                        [(Branch (MkWrap xs)) (match (array-get xs 0) [(Leaf n) n] [_ 0])]
+                        [_ 0])]
+            (assert (= (+ (+ a-val r-val) b-val) 19))
+            (println "FINITE_REC_OK")))
+    "#;
+    let wat = compile_to_wat(src).expect("compile finite recursive generic types");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "FINITE_REC_OK\n");
+    }
+}
