@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{FloatWidth, IntWidth};
+use crate::scope::{ScopeMap, ScopeSet};
 use crate::sexpr::{SExpr, SExprKind};
 use crate::span::{CompileError, Span};
 use crate::typecheck::Builtin;
@@ -395,7 +396,7 @@ impl Expander {
             return Ok(SExpr::with_mark(SExprKind::List(items), span, mark));
         }
 
-        let mut locals = HashSet::new();
+        let mut locals = ScopeSet::new();
         if let Some(param_items) = items[2].as_vector() {
             collect_param_names(param_items, &mut locals);
         }
@@ -409,7 +410,7 @@ impl Expander {
             for expr in &mut items[body_start..] {
                 let taken =
                     std::mem::replace(expr, SExpr::new(SExprKind::Ident(String::new()), span));
-                *expr = self.expand_expr(taken, &locals, 0)?;
+                *expr = self.expand_expr(taken, &mut locals, 0)?;
             }
         }
         Ok(SExpr::with_mark(SExprKind::List(items), span, mark))
@@ -418,7 +419,7 @@ impl Expander {
     fn expand_expr(
         &mut self,
         expr: SExpr,
-        locals: &HashSet<String>,
+        locals: &mut ScopeSet<String>,
         depth: usize,
     ) -> Result<SExpr, CompileError> {
         let span = expr.span;
@@ -499,10 +500,10 @@ impl Expander {
         mut items: Vec<SExpr>,
         span: Span,
         mark: u32,
-        locals: &HashSet<String>,
+        locals: &mut ScopeSet<String>,
         depth: usize,
     ) -> Result<SExpr, CompileError> {
-        let mut inner_locals = locals.clone();
+        let mut inner_locals = locals.enter();
         if let Some(bind_sexpr) = items.get_mut(1)
             && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
         {
@@ -520,7 +521,7 @@ impl Expander {
                         &mut bind_items[i + 1],
                         SExpr::new(SExprKind::Ident(String::new()), span),
                     );
-                    bind_items[i + 1] = self.expand_expr(init, &inner_locals, depth)?;
+                    bind_items[i + 1] = self.expand_expr(init, &mut inner_locals, depth)?;
                 }
                 if let Some(n) = name {
                     inner_locals.insert(n);
@@ -532,7 +533,7 @@ impl Expander {
             for expr in &mut items[2..] {
                 let taken =
                     std::mem::replace(expr, SExpr::new(SExprKind::Ident(String::new()), span));
-                *expr = self.expand_expr(taken, &inner_locals, depth)?;
+                *expr = self.expand_expr(taken, &mut inner_locals, depth)?;
             }
         }
         Ok(SExpr::with_mark(SExprKind::List(items), span, mark))
@@ -543,10 +544,10 @@ impl Expander {
         mut items: Vec<SExpr>,
         span: Span,
         mark: u32,
-        locals: &HashSet<String>,
+        locals: &mut ScopeSet<String>,
         depth: usize,
     ) -> Result<SExpr, CompileError> {
-        let mut inner_locals = locals.clone();
+        let mut inner_locals = locals.enter();
         if let Some(bind_sexpr) = items.get(1)
             && let Some(bind_items) = bind_sexpr.as_vector()
         {
@@ -574,7 +575,7 @@ impl Expander {
                         &mut bind_items[i + 1],
                         SExpr::new(SExprKind::Ident(String::new()), span),
                     );
-                    bind_items[i + 1] = self.expand_expr(init, &inner_locals, depth)?;
+                    bind_items[i + 1] = self.expand_expr(init, &mut inner_locals, depth)?;
                 }
                 i += 2;
             }
@@ -583,7 +584,7 @@ impl Expander {
             for expr in &mut items[2..] {
                 let taken =
                     std::mem::replace(expr, SExpr::new(SExprKind::Ident(String::new()), span));
-                *expr = self.expand_expr(taken, &inner_locals, depth)?;
+                *expr = self.expand_expr(taken, &mut inner_locals, depth)?;
             }
         }
         Ok(SExpr::with_mark(SExprKind::List(items), span, mark))
@@ -594,10 +595,10 @@ impl Expander {
         mut items: Vec<SExpr>,
         span: Span,
         mark: u32,
-        locals: &HashSet<String>,
+        locals: &mut ScopeSet<String>,
         depth: usize,
     ) -> Result<SExpr, CompileError> {
-        let mut inner_locals = locals.clone();
+        let mut inner_locals = locals.enter();
         if let Some(param_items) = items.get(1).and_then(SExpr::as_vector) {
             collect_param_names(param_items, &mut inner_locals);
         }
@@ -610,7 +611,7 @@ impl Expander {
             for expr in &mut items[body_start..] {
                 let taken =
                     std::mem::replace(expr, SExpr::new(SExprKind::Ident(String::new()), span));
-                *expr = self.expand_expr(taken, &inner_locals, depth)?;
+                *expr = self.expand_expr(taken, &mut inner_locals, depth)?;
             }
         }
         Ok(SExpr::with_mark(SExprKind::List(items), span, mark))
@@ -621,7 +622,7 @@ impl Expander {
         mut items: Vec<SExpr>,
         span: Span,
         mark: u32,
-        locals: &HashSet<String>,
+        locals: &mut ScopeSet<String>,
         depth: usize,
     ) -> Result<SExpr, CompileError> {
         if items.len() >= 2 {
@@ -635,12 +636,12 @@ impl Expander {
             if let SExprKind::Vector(arm_items) = &mut arm.kind
                 && !arm_items.is_empty()
             {
-                let mut arm_locals = locals.clone();
+                let mut arm_locals = locals.enter();
                 collect_sexpr_pattern_binders(&arm_items[0], &mut arm_locals);
                 for expr in &mut arm_items[1..] {
                     let taken =
                         std::mem::replace(expr, SExpr::new(SExprKind::Ident(String::new()), span));
-                    *expr = self.expand_expr(taken, &arm_locals, depth)?;
+                    *expr = self.expand_expr(taken, &mut arm_locals, depth)?;
                 }
             }
         }
@@ -674,7 +675,7 @@ impl Expander {
                 let mut indices = Vec::new();
                 let mut expanded =
                     instantiate_template(&clause.template, &env, &mut indices, mark, call_span)?;
-                let mut renames = HashMap::new();
+                let mut renames = ScopeMap::new();
                 self.apply_hygiene(&mut expanded, mark, &mut renames);
                 return Ok(expanded);
             }
@@ -694,7 +695,7 @@ impl Expander {
         &mut self,
         expr: &mut SExpr,
         mark: u32,
-        renames: &mut HashMap<String, String>,
+        renames: &mut ScopeMap<String, String>,
     ) {
         match &mut expr.kind {
             SExprKind::Ident(name) => {
@@ -718,7 +719,7 @@ impl Expander {
                 let head = items.first().and_then(SExpr::as_ident).map(str::to_string);
                 match head.as_deref() {
                     Some("let") => {
-                        let mut inner = renames.clone();
+                        let mut inner = renames.enter();
                         if let Some(bind_sexpr) = items.get_mut(1)
                             && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
                         {
@@ -742,7 +743,7 @@ impl Expander {
                         }
                     }
                     Some("letrec") => {
-                        let mut inner = renames.clone();
+                        let mut inner = renames.enter();
                         if let Some(bind_sexpr) = items.get_mut(1)
                             && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
                         {
@@ -774,7 +775,7 @@ impl Expander {
                         }
                     }
                     Some("fn") => {
-                        let mut inner = renames.clone();
+                        let mut inner = renames.enter();
                         if let Some(param_sexpr) = items.get_mut(1)
                             && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
                         {
@@ -791,7 +792,7 @@ impl Expander {
                     }
                     Some("defn") => {
                         // Top-level defn name is never hygienically renamed; only params/body.
-                        let mut inner = renames.clone();
+                        let mut inner = renames.enter();
                         if let Some(param_sexpr) = items.get_mut(2)
                             && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
                         {
@@ -814,7 +815,7 @@ impl Expander {
                             if let SExprKind::Vector(arm_items) = &mut arm.kind
                                 && !arm_items.is_empty()
                             {
-                                let mut arm_renames = renames.clone();
+                                let mut arm_renames = renames.enter();
                                 self.hygiene_pattern(&mut arm_items[0], mark, &mut arm_renames);
                                 for e in &mut arm_items[1..] {
                                     self.apply_hygiene(e, mark, &mut arm_renames);
@@ -852,7 +853,7 @@ impl Expander {
         &mut self,
         node: &mut SExpr,
         mark: u32,
-        renames: &mut HashMap<String, String>,
+        renames: &mut ScopeMap<String, String>,
     ) {
         if node.mark == mark
             && let SExprKind::Ident(name) = &mut node.kind
@@ -869,7 +870,7 @@ impl Expander {
         &mut self,
         params: &mut [SExpr],
         mark: u32,
-        renames: &mut HashMap<String, String>,
+        renames: &mut ScopeMap<String, String>,
     ) {
         let mut i = 0;
         while i < params.len() {
@@ -887,7 +888,7 @@ impl Expander {
         &mut self,
         pat: &mut SExpr,
         mark: u32,
-        renames: &mut HashMap<String, String>,
+        renames: &mut ScopeMap<String, String>,
     ) {
         match &mut pat.kind {
             SExprKind::Ident(name) => {
@@ -1317,7 +1318,7 @@ fn collect_all_idents(expr: &SExpr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_param_names(params: &[SExpr], out: &mut HashSet<String>) {
+fn collect_param_names(params: &[SExpr], out: &mut ScopeSet<String>) {
     let mut i = 0;
     while i < params.len() {
         if matches!(params[i].kind, SExprKind::Caret(_)) {
@@ -1330,7 +1331,7 @@ fn collect_param_names(params: &[SExpr], out: &mut HashSet<String>) {
     }
 }
 
-fn collect_sexpr_pattern_binders(pat: &SExpr, out: &mut HashSet<String>) {
+fn collect_sexpr_pattern_binders(pat: &SExpr, out: &mut ScopeSet<String>) {
     match &pat.kind {
         SExprKind::Ident(s) => {
             if !matches!(s.as_str(), "_" | "true" | "false" | "nil") {

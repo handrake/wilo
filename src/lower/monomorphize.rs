@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::scope::ScopeMap;
 use crate::span::{CompileError, Span};
 use crate::typecheck::{
     Builtin, TypedDefn, TypedExpr, TypedExprKind, TypedPattern, TypedPatternKind,
@@ -52,7 +53,7 @@ impl<'a> Lowerer<'a> {
         self.mono_cache.insert(key, func_id);
 
         let mut ctx = FuncBuildCtx::new();
-        let mut scope = HashMap::new();
+        let mut scope = ScopeMap::new();
         let mut wasm_params = Vec::new();
 
         for (pname, pty) in &defn.params {
@@ -71,7 +72,7 @@ impl<'a> Lowerer<'a> {
 
         let mut lowered_body = Vec::with_capacity(defn.body.len());
         for expr in &defn.body {
-            lowered_body.push(self.lower_expr(expr, &subst, &scope, &mut ctx)?);
+            lowered_body.push(self.lower_expr(expr, &subst, &mut scope, &mut ctx)?);
         }
 
         let func = &mut self.funcs[func_id.0];
@@ -87,7 +88,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         expr: &TypedExpr,
         subst: &HashMap<TypeVarId, ConcreteType>,
-        scope: &HashMap<String, ScopeBinding>,
+        scope: &mut ScopeMap<String, ScopeBinding>,
         ctx: &mut FuncBuildCtx,
     ) -> Result<LoweredExpr, CompileError> {
         let cty = self.concretize(&expr.ty, subst, expr.span)?;
@@ -344,11 +345,11 @@ impl<'a> Lowerer<'a> {
                 let scrutinee_local = lscrut.wasm_ty.map(|w| ctx.alloc_local(w));
                 let mut lowered_arms = Vec::with_capacity(arms.len());
                 for arm in arms {
-                    let mut arm_scope = scope.clone();
+                    let mut arm_scope = scope.enter();
                     let lpat = self.lower_pattern(&arm.pattern, subst, &mut arm_scope, ctx)?;
                     let mut lbody = Vec::with_capacity(arm.body.len());
                     for e in &arm.body {
-                        lbody.push(self.lower_expr(e, subst, &arm_scope, ctx)?);
+                        lbody.push(self.lower_expr(e, subst, &mut arm_scope, ctx)?);
                     }
                     lowered_arms.push(LoweredMatchArm {
                         pattern: lpat,
@@ -365,11 +366,11 @@ impl<'a> Lowerer<'a> {
                 })
             }
             TypedExprKind::Let { bindings, body } => {
-                let mut inner_scope = scope.clone();
+                let mut inner_scope = scope.enter();
                 let mut lowered_bindings = Vec::with_capacity(bindings.len());
                 for (bname, bty, binit) in bindings {
                     let bcty = self.concretize(bty, subst, binit.span)?;
-                    let lowered_init = self.lower_expr(binit, subst, &inner_scope, ctx)?;
+                    let lowered_init = self.lower_expr(binit, subst, &mut inner_scope, ctx)?;
                     if let Some(bwty) = self.to_wasm_type(&bcty)? {
                         let lid = ctx.alloc_local(bwty);
                         inner_scope.insert(bname.clone(), ScopeBinding::Local(lid, bcty));
@@ -381,7 +382,7 @@ impl<'a> Lowerer<'a> {
                 }
                 let mut lowered_body = Vec::with_capacity(body.len());
                 for e in body {
-                    lowered_body.push(self.lower_expr(e, subst, &inner_scope, ctx)?);
+                    lowered_body.push(self.lower_expr(e, subst, &mut inner_scope, ctx)?);
                 }
                 Ok(LoweredExpr {
                     kind: LoweredExprKind::Let {
@@ -521,7 +522,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         pat: &TypedPattern,
         subst: &HashMap<TypeVarId, ConcreteType>,
-        scope: &mut HashMap<String, ScopeBinding>,
+        scope: &mut ScopeMap<String, ScopeBinding>,
         ctx: &mut FuncBuildCtx,
     ) -> Result<LoweredPattern, CompileError> {
         let cty = self.concretize(&pat.ty, subst, pat.span)?;
@@ -648,7 +649,7 @@ impl<'a> Lowerer<'a> {
         field_map: &[Option<usize>],
         wasm_fields: &[WasmValType],
         subst: &HashMap<TypeVarId, ConcreteType>,
-        scope: &mut HashMap<String, ScopeBinding>,
+        scope: &mut ScopeMap<String, ScopeBinding>,
         ctx: &mut FuncBuildCtx,
     ) -> Result<Vec<LoweredSubPattern>, CompileError> {
         let mut out = Vec::with_capacity(subpats.len());

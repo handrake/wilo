@@ -196,7 +196,6 @@ pub(super) enum CtorKind {
 
 #[derive(Clone)]
 pub(super) enum EnvEntry {
-    Local(Type),
     SameSccDefn { name: String, ty: Type },
     PolyDefn { name: String, scheme: Scheme },
     Ctor { kind: CtorKind, scheme: Scheme },
@@ -460,16 +459,22 @@ impl TypeChecker {
     }
 
     pub(super) fn instantiate(&mut self, scheme: &Scheme) -> (Type, Vec<Type>) {
-        let mut subst = HashMap::new();
-        let mut type_args = Vec::with_capacity(scheme.quantified.len());
-        for &(var, constraint) in &scheme.quantified {
-            let fresh = self.fresh_ty(constraint);
-            subst.insert(var, fresh.clone());
-            type_args.push(fresh);
-        }
-        let ty = subst_type(&scheme.ty, &subst);
-        (ty, type_args)
+        instantiate_scheme(&mut self.vars, scheme)
     }
+}
+
+pub(super) fn instantiate_scheme(vars: &mut Vec<VarState>, scheme: &Scheme) -> (Type, Vec<Type>) {
+    let mut subst = HashMap::new();
+    let mut type_args = Vec::with_capacity(scheme.quantified.len());
+    for &(var, constraint) in &scheme.quantified {
+        let id = TypeVarId(vars.len());
+        vars.push(VarState::Unbound(constraint));
+        let fresh = Type::Var(id);
+        subst.insert(var, fresh.clone());
+        type_args.push(fresh);
+    }
+    let ty = subst_type(&scheme.ty, &subst);
+    (ty, type_args)
 }
 
 pub(super) fn subst_type(ty: &Type, subst: &HashMap<TypeVarId, Type>) -> Type {
