@@ -18,7 +18,15 @@ pub(super) fn compute_sccs(
         }
         deps.insert(name.clone(), referenced);
     }
+    tarjan_sccs(defn_order, &deps)
+}
 
+/// Tarjan's SCC algorithm over a named directed graph, returning SCCs in
+/// reverse topological order (callees before callers).
+pub(super) fn tarjan_sccs(
+    order: &[String],
+    deps: &HashMap<String, Vec<String>>,
+) -> Vec<Vec<String>> {
     struct Tarjan<'a> {
         deps: &'a HashMap<String, Vec<String>>,
         index: usize,
@@ -66,7 +74,7 @@ pub(super) fn compute_sccs(
     }
 
     let mut tarjan = Tarjan {
-        deps: &deps,
+        deps,
         index: 0,
         indices: HashMap::new(),
         lowlink: HashMap::new(),
@@ -75,7 +83,7 @@ pub(super) fn compute_sccs(
         sccs: Vec::new(),
     };
 
-    for name in defn_order {
+    for name in order {
         if !tarjan.indices.contains_key(name) {
             tarjan.strongconnect(name.clone());
         }

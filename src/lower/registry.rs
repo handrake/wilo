@@ -5,8 +5,8 @@ use crate::types::{ConcreteType, Constraint, Type, TypeVarId, sanitize_wat_ident
 
 use super::{
     AdtId, ArrayHelper, ArrayId, ArrayTarget, ClosureCaptureField, ClosureSig, ClosureSubtype,
-    LoweredAdt, LoweredArray, LoweredRecord, LoweredTuple, LoweredVariant, Lowerer, RecordId,
-    SigId, StrLitId, SubtypeId, TupleId, WasmValType,
+    LoweredAdt, LoweredArray, LoweredRecord, LoweredTuple, LoweredVariant, Lowerer,
+    MAX_TYPE_EXPANSION_DEPTH, RecordId, SigId, StrLitId, SubtypeId, TupleId, WasmValType,
 };
 
 impl<'a> Lowerer<'a> {
@@ -119,6 +119,19 @@ impl<'a> Lowerer<'a> {
         Ok(id)
     }
 
+    fn check_type_depth(&self, name: &str, span: Span) -> Result<(), CompileError> {
+        if self.type_depth >= MAX_TYPE_EXPANSION_DEPTH {
+            return Err(CompileError::new(
+                "lower",
+                format!(
+                    "type monomorphization exceeded maximum depth ({MAX_TYPE_EXPANSION_DEPTH}) while lowering `{name}`"
+                ),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn intern_record(
         &mut self,
         name: &str,
@@ -129,6 +142,7 @@ impl<'a> Lowerer<'a> {
             return Ok(id);
         }
         let rec_def = &self.program.records[name];
+        self.check_type_depth(name, rec_def.span)?;
         let id = RecordId(self.records.len());
         self.records.push(LoweredRecord {
             id,
@@ -144,18 +158,24 @@ impl<'a> Lowerer<'a> {
             subst.insert(tv, ct.clone());
         }
 
-        let mut fields = Vec::new();
-        let mut field_map = Vec::with_capacity(rec_def.fields.len());
-        for (_, fty) in &rec_def.fields {
-            let fcty = self.concretize(fty, &subst, rec_def.span)?;
-            if let Some(wty) = self.to_wasm_type(&fcty)? {
-                let fidx = fields.len();
-                fields.push(wty);
-                field_map.push(Some(fidx));
-            } else {
-                field_map.push(None);
+        self.type_depth += 1;
+        let res = (|| {
+            let mut fields = Vec::new();
+            let mut field_map = Vec::with_capacity(rec_def.fields.len());
+            for (_, fty) in &rec_def.fields {
+                let fcty = self.concretize(fty, &subst, rec_def.span)?;
+                if let Some(wty) = self.to_wasm_type(&fcty)? {
+                    let fidx = fields.len();
+                    fields.push(wty);
+                    field_map.push(Some(fidx));
+                } else {
+                    field_map.push(None);
+                }
             }
-        }
+            Ok((fields, field_map))
+        })();
+        self.type_depth -= 1;
+        let (fields, field_map) = res?;
         self.records[id.0].fields = fields;
         self.records[id.0].field_map = field_map;
         Ok(id)
@@ -171,6 +191,7 @@ impl<'a> Lowerer<'a> {
             return Ok(id);
         }
         let adt_def = &self.program.adts[name];
+        self.check_type_depth(name, adt_def.span)?;
         let id = AdtId(self.adts.len());
         self.adts.push(LoweredAdt {
             id,
@@ -185,27 +206,32 @@ impl<'a> Lowerer<'a> {
             subst.insert(tv, ct.clone());
         }
 
-        let mut lowered_variants = Vec::with_capacity(adt_def.variants.len());
-        for v in &adt_def.variants {
-            let mut vfields = Vec::new();
-            let mut field_map = Vec::with_capacity(v.fields.len());
-            for fty in &v.fields {
-                let fcty = self.concretize(fty, &subst, v.span)?;
-                if let Some(wty) = self.to_wasm_type(&fcty)? {
-                    let fidx = vfields.len();
-                    vfields.push(wty);
-                    field_map.push(Some(fidx));
-                } else {
-                    field_map.push(None);
+        self.type_depth += 1;
+        let res = (|| {
+            let mut lowered_variants = Vec::with_capacity(adt_def.variants.len());
+            for v in &adt_def.variants {
+                let mut vfields = Vec::new();
+                let mut field_map = Vec::with_capacity(v.fields.len());
+                for fty in &v.fields {
+                    let fcty = self.concretize(fty, &subst, v.span)?;
+                    if let Some(wty) = self.to_wasm_type(&fcty)? {
+                        let fidx = vfields.len();
+                        vfields.push(wty);
+                        field_map.push(Some(fidx));
+                    } else {
+                        field_map.push(None);
+                    }
                 }
+                lowered_variants.push(LoweredVariant {
+                    name: sanitize_wat_ident(&v.name),
+                    fields: vfields,
+                    field_map,
+                });
             }
-            lowered_variants.push(LoweredVariant {
-                name: sanitize_wat_ident(&v.name),
-                fields: vfields,
-                field_map,
-            });
-        }
-        self.adts[id.0].variants = lowered_variants;
+            Ok(lowered_variants)
+        })();
+        self.type_depth -= 1;
+        self.adts[id.0].variants = res?;
         Ok(id)
     }
 

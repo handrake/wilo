@@ -561,3 +561,116 @@ fn rejects_rfc11_hash_and_array_errors_and_checks_lazy_wat() {
     assert!(bytes_wat.contains("(func $hash_bytes"));
     assert!(!bytes_wat.contains("$hash_str"));
 }
+
+#[test]
+fn rejects_non_regular_recursive_types_and_deep_type_expansion() {
+    let cases = [
+        // Direct non-regular ADT (even when only Leaf is used)
+        (
+            "Nest",
+            r#"
+                (deftype Nest [a] (Leaf a) (More (Nest (array a))))
+                (defn main [] (let [x (Leaf 1i64)] nil))
+            "#,
+        ),
+        // Unused non-regular ADT
+        (
+            "Unused",
+            r#"
+                (deftype Unused [a] (U (Unused (array a))))
+                (defn main [] nil)
+            "#,
+        ),
+        // Direct non-regular record
+        (
+            "Rec",
+            r#"
+                (defrecord Rec [a] [^ (Rec (array a)) next])
+                (defn main [] nil)
+            "#,
+        ),
+        // Exponential tuple blowup
+        (
+            "Blow",
+            r#"
+                (deftype Blow [a] (Done) (Step (Blow (tuple a a))))
+                (defn main [] nil)
+            "#,
+        ),
+        // Self-application in type argument
+        (
+            "SelfApp",
+            r#"
+                (deftype SelfApp [a] (Mk (SelfApp (SelfApp a))))
+                (defn main [] nil)
+            "#,
+        ),
+        // Mutually recursive ADTs
+        (
+            "MutA",
+            r#"
+                (deftype MutA [a] (MkA (MutB (array a))))
+                (deftype MutB [x] (MkB (MutA x)))
+                (defn main [] nil)
+            "#,
+        ),
+        // Mutually recursive record and ADT
+        (
+            "RecM",
+            r#"
+                (defrecord RecM [a] [^ (AdtM (tuple a i64)) inner])
+                (deftype AdtM [x] (MkM (RecM x)))
+                (defn main [] nil)
+            "#,
+        ),
+        // Non-regular reference nested inside a non-SCC wrapper
+        (
+            "Wrapped",
+            r#"
+                (deftype Opt [a] (None) (Some a))
+                (deftype Wrapped [a] (W (Opt (Wrapped (array a)))))
+                (defn main [] nil)
+            "#,
+        ),
+        // Non-regular reference inside a function type
+        (
+            "FnRec",
+            r#"
+                (deftype FnRec [a] (F (fn [a] (FnRec (array a)))))
+                (defn main [] nil)
+            "#,
+        ),
+    ];
+
+    for (name, src) in cases {
+        let err = compile_to_wat(src).unwrap_err();
+        assert_eq!(err.stage, "type", "expected type error for `{name}`");
+        assert!(
+            err.message.contains("non-regular recursive type"),
+            "unexpected message for `{name}`: {}",
+            err.message
+        );
+    }
+
+    // Lowerer depth cap catches finite-but-huge permutation expansions (S_6 = 720 states)
+    let perm_src = r#"
+        (deftype Perm [a b c d e f]
+          (End)
+          (S1 (Perm b a c d e f))
+          (S2 (Perm a c b d e f))
+          (S3 (Perm a b d c e f))
+          (S4 (Perm a b c e d f))
+          (S5 (Perm a b c d f e)))
+
+        (defn main []
+          (let [p (as (Perm i32 i64 f32 f64 bool char) (End))]
+            nil))
+    "#;
+    let err = compile_to_wat(perm_src).unwrap_err();
+    assert_eq!(err.stage, "lower");
+    assert!(
+        err.message.contains("exceeded maximum depth"),
+        "unexpected message: {}",
+        err.message
+    );
+}
