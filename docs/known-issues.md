@@ -12,7 +12,7 @@ A live register of verified compiler bugs, runtime limitations, and specificatio
 
 | ID | Issue | Summary | Severity | Status | Component |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| `#001` | [Duplicate recursive array types](#001-duplicate-recursive-array-types) | Interning `(array T)` before `T` registers two distinct WasmGC array types for the same element | High | `open` | `lower/registry` |
+| `#001` | [Duplicate recursive array types](#001-duplicate-recursive-array-types) | Interning `(array T)` before `T` registers two distinct WasmGC array types for the same element | High | `resolved` | `lower/registry` |
 | `#002` | [Non-regular recursive generic types](#002-non-regular-recursive-generic-types) | Growing type arguments in recursive `deftype`/`defrecord` overflow the compiler stack | High | `open` | `typecheck`, `lower/registry` |
 | `#003` | [Macro hygiene excludes `_` binders](#003-macro-hygiene-excludes-_-binders) | Template-introduced `_` in `let`, `fn`, `letrec`, and `defn` params captures caller's `_` | Medium | `open` | `macro_expand` |
 | `#004` | [Unchecked WASI `fd_write` output](#004-unchecked-wasi-fd_write-output) | Stdout helpers drop `errno` and ignore `nwritten`, risking silent data loss on partial writes | Medium | `open` | `emit_wat/runtime` |
@@ -24,7 +24,7 @@ A live register of verified compiler bugs, runtime limitations, and specificatio
 
 ## #001: Duplicate recursive array types
 
-- **Status:** `open`
+- **Status:** `resolved` (fixed by re-checking `self.array_intern` after `self.to_wasm_type(elem)?`)
 - **Severity:** High
 - **Component:** `lower/registry` (`src/lower/registry.rs`, lines 62–80)
 - **Verified:** Reproduced via `wilo build` + `wasmtime` (`5255d75`)

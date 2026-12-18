@@ -73,6 +73,11 @@ impl<'a> Lowerer<'a> {
         let elem_wasm = self
             .to_wasm_type(elem)?
             .expect("non-unit array element must have Wasm type");
+        // Lowering a recursive `elem` (e.g. `Json` containing `(array Json)`) may have
+        // already interned `(array elem)`; re-check to avoid emitting duplicate array types.
+        if let Some(&id) = self.array_intern.get(elem) {
+            return Ok(ArrayTarget::Typed(id));
+        }
         let id = ArrayId(self.arrays.len());
         self.arrays.push(LoweredArray { id, elem_wasm });
         self.array_intern.insert(elem.clone(), id);

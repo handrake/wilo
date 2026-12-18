@@ -200,6 +200,57 @@ fn immutable_arrays_primitives_gc_refs_and_recursive_adt() {
 }
 
 #[test]
+fn recursive_array_interned_before_enclosing_type() {
+    let src = r#"
+        (deftype Json
+          (JInt i64)
+          (JArr (array Json)))
+
+        (defrecord Node [^i64 val ^(array Node) children])
+
+        (deftype Grid
+          (Cell i64)
+          (Rows (array (array Grid))))
+
+        (defn main []
+          ;; ADT: lower (array Json) before JArr so Json lowering re-enters intern_array_target
+          (let [xs (array (JInt 10))
+                ys (array (JInt 20))
+                doc (JArr (array-concat xs ys))
+                first (match doc
+                        [(JArr items) (match (array-get items 0) [(JInt n) n] [_ 0])]
+                        [_ 0])
+                second (match doc
+                         [(JArr items) (match (array-get items 1) [(JInt n) n] [_ 0])]
+                         [_ 0])]
+            (assert (= (+ first second) 30)))
+
+          ;; Record: lower empty (array Node) before Node constructor
+          (let [empty (as (array Node) (array))
+                leaf (Node 7 empty)
+                kids (array leaf)
+                root (Node 3 kids)]
+            (assert (= (+ (get root val) (get (array-get (get root children) 0) val)) 10)))
+
+          ;; Nested recursive array: lower (array (array Grid)) before Rows
+          (let [row (array (Cell 42))
+                rows (array row)
+                g (Rows rows)
+                v (match g
+                    [(Rows rs) (match (array-get (array-get rs 0) 0) [(Cell n) n] [_ 0])]
+                    [_ 0])]
+            (assert (= v 42))
+            (println "REC_ARR_OK")))
+    "#;
+    let wat = compile_to_wat(src).expect("compile recursive arrays before enclosing types");
+    // Exactly 4 distinct array types: (array Json), (array Node), (array Grid), (array (array Grid))
+    assert_eq!(wat.matches("(type $arr_").count(), 4, "WAT:\n{wat}");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "REC_ARR_OK\n");
+    }
+}
+
+#[test]
 fn unit_arrays_elision_and_side_effect_order() {
     let src = r#"
         (defn main []
