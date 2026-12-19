@@ -10,6 +10,10 @@ description: >-
 # Review a Wilo Pull Request
 
 Produce a low-noise, actionable review and post it with the GitHub Reviews API.
+
+> **Always post.** Every run of this skill ends by posting the review to GitHub
+> (steps 4–6). Do not stop after the chat report to ask whether to post.
+
 The format follows common LLM code-review practice: **one summary comment +
 line-anchored inline comments**, each tagged with a fixed severity.
 
@@ -49,8 +53,8 @@ if there are more than ~5 of them.
       related RFC exists/merged and its status is correct (see `sync-rfc-status`).
    5. **Docs/comments** — comments agree with the code they describe.
 
-3. **Report to the user first** in chat: verdict, behavior-preservation
-   findings, numbered issues with severity. Post to GitHub only when asked.
+3. **Draft the findings**: verdict, behavior-preservation findings, numbered
+   issues with severity. Then continue straight to posting — no confirmation.
 
 4. **Write the review spec** as JSON in the conversation scratch directory
    (not in the repo):
@@ -89,5 +93,6 @@ if there are more than ~5 of them.
      (pass `--approve` to submit `APPROVE` when there are no blockers),
    - appends an AI-generated disclosure footer to the summary.
 
-6. **Reply** with the review URL printed by the script. State explicitly if
+6. **Reply** in chat with the findings from step 3 and the review URL printed
+   by the script. State explicitly if
    proofs/tests were not re-run locally.
