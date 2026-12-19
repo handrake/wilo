@@ -1,6 +1,6 @@
 # RFC-13: Purity and Totality Effect Discipline (`^pure`, `^total`, Trap and I/O Stratification)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-8 (`docs/rfcs/rfc-8.md`), RFC-9 (`docs/rfcs/rfc-9.md`), RFC-12 (`docs/rfcs/rfc-12.md`)
 - **Target:** Three-level effect lattice (`PureTotal ⊑ PurePartial ⊑ Effectful`), post-HM effect inference/checking in `src/verify/effects.rs`, optional `^pure`/`^total` annotations, and purity enforcement for specification expressions

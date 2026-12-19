@@ -1,6 +1,7 @@
 use crate::ast::{
-    AdtDef, Defn, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType,
-    Program, RecordDef, RecordField, TypeExpr, VariantDef,
+    AdtDef, Contract, DefSpec, Defn, EffectAnnotation, EnsuresClause, Expr, FieldAccess,
+    InvariantClause, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType, Program,
+    RecordDef, RecordField, TypeExpr, VariantDef,
 };
 use crate::lexer::Token;
 use crate::macro_expand;
@@ -91,21 +92,24 @@ impl Parser {
         let mut records = Vec::new();
         let mut adts = Vec::new();
         let mut defns = Vec::new();
+        let mut specs = Vec::new();
         while self.peek().is_some() {
             let open = self.expect_token(
                 Token::LParen,
-                "`(` to start top-level `defn`, `defrecord`, or `deftype`",
+                "`(` to start top-level `defn`, `defspec`, `defrecord`, or `deftype`",
             )?;
-            let (kw, kw_span) = self.expect_ident("`defn`, `defrecord`, or `deftype`")?;
+            let (kw, kw_span) =
+                self.expect_ident("`defn`, `defspec`, `defrecord`, or `deftype`")?;
             match kw.as_str() {
                 "defn" => defns.push(self.parse_defn_rest(open)?),
+                "defspec" => specs.push(self.parse_defspec_rest(open)?),
                 "defrecord" => records.push(self.parse_defrecord_rest(open)?),
                 "deftype" => adts.push(self.parse_deftype_rest(open)?),
                 _ => {
                     return Err(CompileError::new(
                         "parse",
                         format!(
-                            "expected top-level `defn`, `defrecord`, or `deftype`, found `{kw}`"
+                            "expected top-level `defn`, `defspec`, `defrecord`, or `deftype`, found `{kw}`"
                         ),
                         kw_span,
                     ));
@@ -116,13 +120,70 @@ impl Parser {
             records,
             adts,
             defns,
+            specs,
+        })
+    }
+
+    fn parse_defspec_rest(&mut self, open: Span) -> Result<DefSpec, CompileError> {
+        let (name, _) = self.expect_ident("spec function name")?;
+        let params = self.parse_params()?;
+        let Some(ret_ty) = self.parse_optional_ret_ty()? else {
+            return Err(CompileError::new(
+                "parse",
+                format!("`defspec {name}` requires an explicit `-> RetType` annotation"),
+                open,
+            ));
+        };
+        let mut body = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            body.push(self.parse_expr()?);
+        }
+        if body.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                format!("`defspec {name}` requires at least one body expression"),
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `defspec`")?;
+        Ok(DefSpec {
+            name,
+            params,
+            ret_ty,
+            body,
+            span: open.merge(close),
         })
     }
 
     fn parse_defn_rest(&mut self, open: Span) -> Result<Defn, CompileError> {
+        let mut effect: Option<EffectAnnotation> = None;
+        while matches!(self.peek_kind(), Some(Token::Caret)) {
+            let caret_span = self.next().unwrap().span;
+            let (tag, tag_span) = self.expect_ident("`pure` or `total` effect annotation")?;
+            let ann = match tag.as_str() {
+                "pure" => EffectAnnotation::Pure,
+                "total" => EffectAnnotation::Total,
+                _ => {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("unknown `defn` modifier `^{tag}`; expected `^pure` or `^total`"),
+                        caret_span.merge(tag_span),
+                    ));
+                }
+            };
+            if effect.is_some() {
+                return Err(CompileError::new(
+                    "parse",
+                    "duplicate effect annotation on `defn` (`^total` already implies `^pure`)",
+                    caret_span.merge(tag_span),
+                ));
+            }
+            effect = Some(ann);
+        }
         let (name, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
         let ret_ty = self.parse_optional_ret_ty()?;
+        let contract = self.parse_contract_clauses()?;
         let mut body = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
             body.push(self.parse_expr()?);
@@ -137,11 +198,90 @@ impl Parser {
         let close = self.expect_token(Token::RParen, "`)` to close `defn`")?;
         Ok(Defn {
             name,
+            effect,
             params,
             ret_ty,
+            contract,
             body,
             span: open.merge(close),
         })
+    }
+
+    fn peek_is_contract_clause(&self) -> Option<&'static str> {
+        if !matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) {
+            return None;
+        }
+        match self.tokens.get(self.pos + 1).map(|t| &t.node) {
+            Some(Token::Ident(s)) if s == "requires" => Some("requires"),
+            Some(Token::Ident(s)) if s == "ensures" => Some("ensures"),
+            _ => None,
+        }
+    }
+
+    fn parse_contract_clauses(&mut self) -> Result<Contract, CompileError> {
+        let mut contract = Contract::default();
+        while let Some(kind) = self.peek_is_contract_clause() {
+            let open = self.expect_token(Token::LParen, "`(` to start contract clause")?;
+            let (_, kw_span) = self.expect_ident("contract clause head")?;
+            match kind {
+                "requires" => {
+                    let mut exprs = Vec::new();
+                    while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                        exprs.push(self.parse_expr()?);
+                    }
+                    if exprs.is_empty() {
+                        return Err(CompileError::new(
+                            "parse",
+                            "`requires` clause requires at least one boolean expression",
+                            open.merge(kw_span),
+                        ));
+                    }
+                    self.expect_token(Token::RParen, "`)` to close `requires`")?;
+                    contract.requires.extend(exprs);
+                }
+                "ensures" => {
+                    let ret_binder = if matches!(self.peek_kind(), Some(Token::LBracket)) {
+                        let b_open = self.next().unwrap().span;
+                        let (bname, bspan) =
+                            self.expect_ident("return binder name in `ensures`")?;
+                        if !matches!(self.peek_kind(), Some(Token::RBracket)) {
+                            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+                            return Err(CompileError::new(
+                                "parse",
+                                "`ensures` binder vector must contain exactly one identifier",
+                                b_open.merge(sp),
+                            ));
+                        }
+                        self.expect_token(Token::RBracket, "`]` to close `ensures` binder")?;
+                        Some((bname, bspan))
+                    } else {
+                        None
+                    };
+                    let mut exprs = Vec::new();
+                    while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                        exprs.push(self.parse_expr()?);
+                    }
+                    if exprs.is_empty() {
+                        return Err(CompileError::new(
+                            "parse",
+                            "`ensures` clause requires at least one boolean expression",
+                            open.merge(kw_span),
+                        ));
+                    }
+                    let close = self.expect_token(Token::RParen, "`)` to close `ensures`")?;
+                    contract.ensures.push(EnsuresClause {
+                        ret_binder,
+                        exprs,
+                        span: open.merge(close),
+                    });
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(contract)
     }
 
     fn parse_defrecord_rest(&mut self, open: Span) -> Result<RecordDef, CompileError> {
@@ -160,11 +300,92 @@ impl Parser {
         };
 
         let fields = self.parse_record_fields()?;
+        let mut invariants = Vec::new();
+        while self.peek_is_invariant_clause() {
+            invariants.push(self.parse_invariant_clause(None)?);
+        }
         let close = self.expect_token(Token::RParen, "`)` to close `defrecord`")?;
         Ok(RecordDef {
             name,
             type_params,
             fields,
+            invariants,
+            span: open.merge(close),
+        })
+    }
+
+    fn peek_is_invariant_clause(&self) -> bool {
+        matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) && matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.node),
+            Some(Token::Ident(s)) if s == "invariant"
+        )
+    }
+
+    /// Parses `(invariant expr+)` (when `expected_binders == None`, for `defrecord`)
+    /// or `(invariant [b1 ... bk] expr+)` (when `expected_binders == Some(k)`).
+    fn parse_invariant_clause(
+        &mut self,
+        expected_binders: Option<usize>,
+    ) -> Result<InvariantClause, CompileError> {
+        let open = self.expect_token(Token::LParen, "`(` to start `invariant`")?;
+        let (_, kw_span) = self.expect_ident("`invariant`")?;
+        let binders = if let Some(expected) = expected_binders {
+            let b_open = self.expect_token(Token::LBracket, "`[` for `invariant` binder vector")?;
+            let mut bs = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+                let (bname, bspan) = self.expect_ident("binder name in `invariant`")?;
+                if bname != "_" && !seen.insert(bname.clone()) {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("duplicate binder `{bname}` in `invariant`"),
+                        bspan,
+                    ));
+                }
+                bs.push((bname, bspan));
+            }
+            let b_close = self.expect_token(Token::RBracket, "`]` to close `invariant` binders")?;
+            if bs.len() != expected {
+                return Err(CompileError::new(
+                    "parse",
+                    format!(
+                        "`invariant` expects {expected} binder(s), found {}",
+                        bs.len()
+                    ),
+                    b_open.merge(b_close),
+                ));
+            }
+            bs
+        } else {
+            if matches!(self.peek_kind(), Some(Token::LBracket)) {
+                let sp = self.peek().unwrap().span;
+                return Err(CompileError::new(
+                    "parse",
+                    "`defrecord` invariants reference field names directly and do not take a `[...]` binder vector",
+                    sp,
+                ));
+            }
+            Vec::new()
+        };
+
+        let mut exprs = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            exprs.push(self.parse_expr()?);
+        }
+        if exprs.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`invariant` clause requires at least one boolean expression",
+                open.merge(kw_span),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `invariant`")?;
+        Ok(InvariantClause {
+            binders,
+            exprs,
             span: open.merge(close),
         })
     }
@@ -201,16 +422,35 @@ impl Parser {
         Ok(params)
     }
 
+    fn parse_maybe_ghost_type_expr(&mut self) -> Result<(TypeExpr, bool), CompileError> {
+        if matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) && matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.node),
+            Some(Token::Ident(s)) if s == "ghost"
+        ) {
+            self.next(); // (
+            self.next(); // ghost
+            let inner = self.parse_type_expr()?;
+            self.expect_token(Token::RParen, "`)` to close `(ghost T)` type annotation")?;
+            Ok((inner, true))
+        } else {
+            Ok((self.parse_type_expr()?, false))
+        }
+    }
+
     fn parse_record_fields(&mut self) -> Result<Vec<RecordField>, CompileError> {
         self.expect_token(Token::LBracket, "`[` for record fields")?;
         let mut fields = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
             let caret = self.expect_token(Token::Caret, "`^Type` annotation for record field")?;
-            let ty = self.parse_type_expr()?;
+            let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
             let (name, name_span) = self.expect_ident("record field name")?;
             fields.push(RecordField {
                 name,
                 ty,
+                is_ghost,
                 span: caret.merge(name_span),
             });
         }
@@ -227,17 +467,62 @@ impl Parser {
         };
 
         let mut variants = Vec::new();
+        let mut invariants = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            if self.peek_is_invariant_clause() {
+                invariants.push(self.parse_invariant_clause(Some(1))?);
+                continue;
+            }
             let v_open = self.expect_token(Token::LParen, "`(` to start variant")?;
             let (vname, _) = self.expect_ident("variant constructor name")?;
             let mut vfields = Vec::new();
+            let mut ghost_fields = Vec::new();
+            let mut v_invariant: Option<InvariantClause> = None;
             while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
-                vfields.push(self.parse_type_expr()?);
+                if self.peek_is_invariant_clause() {
+                    if v_invariant.is_some() {
+                        let sp = self.peek().unwrap().span;
+                        return Err(CompileError::new(
+                            "parse",
+                            format!("duplicate `invariant` clause on variant `{vname}`"),
+                            sp,
+                        ));
+                    }
+                    v_invariant = Some(self.parse_invariant_clause(Some(vfields.len()))?);
+                    continue;
+                }
+                if v_invariant.is_some() {
+                    let sp = self.peek().unwrap().span;
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("variant `{vname}` `invariant` must be trailing after all fields"),
+                        sp,
+                    ));
+                }
+                if matches!(self.peek_kind(), Some(Token::Caret)) {
+                    let caret = self.next().unwrap().span;
+                    let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
+                    if !is_ghost {
+                        return Err(CompileError::new(
+                            "parse",
+                            "unexpected `^` in variant field; use `^(ghost T)` for ghost fields or plain `T` for runtime fields",
+                            caret,
+                        ));
+                    }
+                    vfields.push(ty);
+                    ghost_fields.push(true);
+                } else {
+                    let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
+                    vfields.push(ty);
+                    ghost_fields.push(is_ghost);
+                }
             }
             let v_close = self.expect_token(Token::RParen, "`)` to close variant")?;
             variants.push(VariantDef {
                 name: vname,
                 fields: vfields,
+                ghost_fields,
+                invariant: v_invariant,
                 span: v_open.merge(v_close),
             });
         }
@@ -253,6 +538,7 @@ impl Parser {
             name,
             type_params,
             variants,
+            invariants,
             span: open.merge(close),
         })
     }
@@ -261,16 +547,21 @@ impl Parser {
         self.expect_token(Token::LBracket, "`[` for parameter list")?;
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
-            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+            let (ty, is_ghost, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
                 let caret = self.next().unwrap().span;
-                let t = self.parse_type_expr()?;
-                (Some(t), Some(caret))
+                let (t, ghost) = self.parse_maybe_ghost_type_expr()?;
+                (Some(t), ghost, Some(caret))
             } else {
-                (None, None)
+                (None, false, None)
             };
             let (name, name_span) = self.expect_ident("parameter name")?;
             let span = ty_start.map_or(name_span, |s| s.merge(name_span));
-            params.push(Param { name, ty, span });
+            params.push(Param {
+                name,
+                ty,
+                is_ghost,
+                span,
+            });
         }
         self.expect_token(Token::RBracket, "`]` to close parameter list")?;
         Ok(params)
@@ -302,6 +593,7 @@ impl Parser {
                     "str" => Some(PrimType::Str),
                     "bytes" => Some(PrimType::Bytes),
                     "bytes-builder" => Some(PrimType::BytesBuilder),
+                    "int" => Some(PrimType::SpecInt),
                     _ => None,
                 };
                 if let Some(p) = prim {
@@ -469,11 +761,45 @@ impl Parser {
                     self.next();
                     return self.parse_match_expr(open);
                 }
-                "defn" | "defrecord" | "deftype" => {
+                "==>" => {
+                    self.next();
+                    return self.parse_binary_logic(open, "==>", false);
+                }
+                "<=>" => {
+                    self.next();
+                    return self.parse_binary_logic(open, "<=>", true);
+                }
+                "forall" => {
+                    self.next();
+                    return self.parse_quantifier(open, "forall", true);
+                }
+                "exists" => {
+                    self.next();
+                    return self.parse_quantifier(open, "exists", false);
+                }
+                "let-ghost" => {
+                    self.next();
+                    return self.parse_let_ghost(open);
+                }
+                "ghost" => {
+                    self.next();
+                    return self.parse_ghost_expr(open);
+                }
+                "defn" | "defspec" | "defrecord" | "deftype" => {
                     let sp = self.next().unwrap().span;
                     return Err(CompileError::new(
                         "parse",
                         format!("`{head}` is only allowed at top level"),
+                        sp,
+                    ));
+                }
+                "requires" | "ensures" => {
+                    let sp = self.next().unwrap().span;
+                    return Err(CompileError::new(
+                        "parse",
+                        format!(
+                            "`{head}` is only allowed as a leading contract clause in `defn` or `letrec`"
+                        ),
                         sp,
                     ));
                 }
@@ -710,37 +1036,99 @@ impl Parser {
         self.expect_token(Token::LBracket, "`[` for `letrec` bindings")?;
         let mut bindings = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
-            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+            let mut effect: Option<EffectAnnotation> = None;
+            let mut ty: Option<TypeExpr> = None;
+            let mut start_span: Option<Span> = None;
+            while matches!(self.peek_kind(), Some(Token::Caret)) {
                 let caret = self.next().unwrap().span;
-                let t = self.parse_type_expr()?;
-                (Some(t), Some(caret))
-            } else {
-                (None, None)
-            };
+                if start_span.is_none() {
+                    start_span = Some(caret);
+                }
+                match self.peek_kind() {
+                    Some(Token::Ident(s)) if s == "pure" || s == "total" => {
+                        let (tag, tag_span) = self.expect_ident("effect annotation")?;
+                        let ann = if tag == "pure" {
+                            EffectAnnotation::Pure
+                        } else {
+                            EffectAnnotation::Total
+                        };
+                        if effect.is_some() {
+                            return Err(CompileError::new(
+                                "parse",
+                                "duplicate effect annotation on `letrec` binding (`^total` already implies `^pure`)",
+                                caret.merge(tag_span),
+                            ));
+                        }
+                        effect = Some(ann);
+                    }
+                    _ => {
+                        if ty.is_some() {
+                            return Err(CompileError::new(
+                                "parse",
+                                "duplicate type annotation on `letrec` binding",
+                                caret,
+                            ));
+                        }
+                        ty = Some(self.parse_type_expr()?);
+                    }
+                }
+            }
             let (name, name_span) = self.expect_ident("binding name in `letrec`")?;
-            let value = self.parse_expr()?;
-            let fn_span = value.span;
-            let Expr::Fn {
-                params,
-                ret_ty,
-                body,
-            } = value.node
-            else {
+            let fn_open = match self.peek_kind() {
+                Some(Token::LParen) => {
+                    let open_tok = self.next().unwrap().span;
+                    match self.peek_kind() {
+                        Some(Token::Ident(s)) if s == "fn" => {
+                            self.next();
+                            open_tok
+                        }
+                        _ => {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
+                                ),
+                                open_tok,
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+                    return Err(CompileError::new(
+                        "parse",
+                        format!(
+                            "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
+                        ),
+                        sp,
+                    ));
+                }
+            };
+            let params = self.parse_params()?;
+            let ret_ty = self.parse_optional_ret_ty()?;
+            let contract = self.parse_contract_clauses()?;
+            let mut fn_body = Vec::new();
+            while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                fn_body.push(self.parse_expr()?);
+            }
+            if fn_body.is_empty() {
                 return Err(CompileError::new(
                     "parse",
-                    format!(
-                        "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
-                    ),
-                    fn_span,
+                    format!("`letrec` binding `{name}` requires at least one body expression"),
+                    fn_open,
                 ));
-            };
-            let span = ty_start.unwrap_or(name_span).merge(fn_span);
+            }
+            let fn_close = self.expect_token(Token::RParen, "`)` to close `fn` in `letrec`")?;
+            let fn_span = fn_open.merge(fn_close);
+            let span = start_span.unwrap_or(name_span).merge(fn_span);
             bindings.push(LetRecBinding {
                 name,
+                effect,
                 ty,
                 params,
                 ret_ty,
-                body,
+                contract,
+                body: fn_body,
                 fn_span,
                 span,
             });
@@ -795,6 +1183,143 @@ impl Parser {
                 ret_ty,
                 body,
             },
+            open.merge(close),
+        ))
+    }
+
+    fn parse_binary_logic(
+        &mut self,
+        open: Span,
+        name: &str,
+        is_iff: bool,
+    ) -> Result<Spanned<Expr>, CompileError> {
+        let lhs = self.parse_expr()?;
+        let rhs = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` expects exactly 2 boolean arguments"),
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close logic expression")?;
+        let node = if is_iff {
+            Expr::Iff {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            }
+        } else {
+            Expr::Implies {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            }
+        };
+        Ok(Spanned::new(node, open.merge(close)))
+    }
+
+    fn parse_quantifier(
+        &mut self,
+        open: Span,
+        name: &str,
+        is_forall: bool,
+    ) -> Result<Spanned<Expr>, CompileError> {
+        let binders = self.parse_params()?;
+        if binders.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` requires at least one bound variable"),
+                open,
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for b in &binders {
+            if !seen.insert(b.name.as_str()) {
+                return Err(CompileError::new(
+                    "parse",
+                    format!("duplicate binder `{}` in `{name}`", b.name),
+                    b.span,
+                ));
+            }
+        }
+        let body = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` expects a single body expression"),
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close quantifier")?;
+        let node = if is_forall {
+            Expr::Forall {
+                binders,
+                body: Box::new(body),
+            }
+        } else {
+            Expr::Exists {
+                binders,
+                body: Box::new(body),
+            }
+        };
+        Ok(Spanned::new(node, open.merge(close)))
+    }
+
+    fn parse_ghost_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let inner = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                "`ghost` expects exactly 1 expression",
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `ghost`")?;
+        Ok(Spanned::new(
+            Expr::Ghost(Box::new(inner)),
+            open.merge(close),
+        ))
+    }
+
+    fn parse_let_ghost(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        self.expect_token(Token::LBracket, "`[` for `let-ghost` bindings")?;
+        let mut bindings = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+                let caret = self.next().unwrap().span;
+                let t = self.parse_type_expr()?;
+                (Some(t), Some(caret))
+            } else {
+                (None, None)
+            };
+            let (name, name_span) = self.expect_ident("binding name in `let-ghost`")?;
+            let value = self.parse_expr()?;
+            let span = ty_start.unwrap_or(name_span).merge(value.span);
+            bindings.push(LetBinding {
+                name,
+                ty,
+                value,
+                span,
+            });
+        }
+        self.expect_token(Token::RBracket, "`]` to close `let-ghost` bindings")?;
+
+        let mut body = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            body.push(self.parse_expr()?);
+        }
+        if body.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`let-ghost` requires at least one body expression",
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `let-ghost`")?;
+        Ok(Spanned::new(
+            Expr::LetGhost { bindings, body },
             open.merge(close),
         ))
     }

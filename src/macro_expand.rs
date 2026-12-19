@@ -718,7 +718,7 @@ impl Expander {
             SExprKind::List(items) => {
                 let head = items.first().and_then(SExpr::as_ident).map(str::to_string);
                 match head.as_deref() {
-                    Some("let") => {
+                    Some("let" | "let-ghost") => {
                         let mut inner = renames.enter();
                         if let Some(bind_sexpr) = items.get_mut(1)
                             && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
@@ -750,7 +750,9 @@ impl Expander {
                             // Pass 1: rename all template-introduced letrec binders
                             let mut i = 0;
                             while i < bind_items.len() {
-                                if matches!(bind_items[i].kind, SExprKind::Caret(_)) {
+                                while i < bind_items.len()
+                                    && matches!(bind_items[i].kind, SExprKind::Caret(_))
+                                {
                                     i += 1;
                                 }
                                 if let Some(b) = bind_items.get_mut(i) {
@@ -761,7 +763,9 @@ impl Expander {
                             // Pass 2: rewrite all RHS lambdas with all binders in scope
                             let mut i = 0;
                             while i < bind_items.len() {
-                                if matches!(bind_items[i].kind, SExprKind::Caret(_)) {
+                                while i < bind_items.len()
+                                    && matches!(bind_items[i].kind, SExprKind::Caret(_))
+                                {
                                     i += 1;
                                 }
                                 if i + 1 < bind_items.len() {
@@ -786,12 +790,41 @@ impl Expander {
                         } else {
                             2
                         };
-                        for e in items.get_mut(body_start..).unwrap_or(&mut []) {
-                            self.apply_hygiene(e, mark, &mut inner);
-                        }
+                        self.apply_hygiene_contracts_and_body(
+                            items.get_mut(body_start..).unwrap_or(&mut []),
+                            mark,
+                            &mut inner,
+                        );
                     }
                     Some("defn") => {
-                        // Top-level defn name is never hygienically renamed; only params/body.
+                        // Top-level defn name is never hygienically renamed; only params/contracts/body.
+                        let mut inner = renames.enter();
+                        let mut name_idx = 1;
+                        while items
+                            .get(name_idx)
+                            .is_some_and(|s| matches!(s.kind, SExprKind::Caret(_)))
+                        {
+                            name_idx += 1;
+                        }
+                        let params_idx = name_idx + 1;
+                        if let Some(param_sexpr) = items.get_mut(params_idx)
+                            && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
+                        {
+                            self.rename_param_vector(param_items, mark, &mut inner);
+                        }
+                        let body_start =
+                            if items.get(params_idx + 1).and_then(SExpr::as_ident) == Some("->") {
+                                params_idx + 3
+                            } else {
+                                params_idx + 1
+                            };
+                        self.apply_hygiene_contracts_and_body(
+                            items.get_mut(body_start..).unwrap_or(&mut []),
+                            mark,
+                            &mut inner,
+                        );
+                    }
+                    Some("defspec") => {
                         let mut inner = renames.enter();
                         if let Some(param_sexpr) = items.get_mut(2)
                             && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
@@ -804,6 +837,22 @@ impl Expander {
                             3
                         };
                         for e in items.get_mut(body_start..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, &mut inner);
+                        }
+                    }
+                    Some("ghost") => {
+                        for e in items.get_mut(1..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, renames);
+                        }
+                    }
+                    Some("forall" | "exists") => {
+                        let mut inner = renames.enter();
+                        if let Some(bind_sexpr) = items.get_mut(1)
+                            && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
+                        {
+                            self.rename_param_vector(bind_items, mark, &mut inner);
+                        }
+                        for e in items.get_mut(2..).unwrap_or(&mut []) {
                             self.apply_hygiene(e, mark, &mut inner);
                         }
                     }
@@ -833,7 +882,68 @@ impl Expander {
                             self.apply_hygiene(target, mark, renames);
                         }
                     }
-                    Some("defrecord" | "deftype") => {}
+                    Some("defrecord") => {
+                        for item in items.get_mut(2..).unwrap_or(&mut []) {
+                            if let SExprKind::List(inv_items) = &mut item.kind
+                                && inv_items.first().and_then(SExpr::as_ident) == Some("invariant")
+                            {
+                                for e in inv_items.get_mut(1..).unwrap_or(&mut []) {
+                                    self.apply_hygiene(e, mark, renames);
+                                }
+                            }
+                        }
+                    }
+                    Some("deftype") => {
+                        for item in items.get_mut(2..).unwrap_or(&mut []) {
+                            if let SExprKind::List(sub) = &mut item.kind {
+                                if sub.first().and_then(SExpr::as_ident) == Some("invariant") {
+                                    let mut inv_inner = renames.enter();
+                                    let expr_start = if let Some(bvec) = sub.get_mut(1)
+                                        && let SExprKind::Vector(bs) = &mut bvec.kind
+                                    {
+                                        for b in bs.iter_mut() {
+                                            self.maybe_rename_binder(b, mark, &mut inv_inner);
+                                        }
+                                        2
+                                    } else {
+                                        1
+                                    };
+                                    for e in sub.get_mut(expr_start..).unwrap_or(&mut []) {
+                                        self.apply_hygiene(e, mark, &mut inv_inner);
+                                    }
+                                } else {
+                                    for vitem in sub.get_mut(1..).unwrap_or(&mut []) {
+                                        if let SExprKind::List(inv_items) = &mut vitem.kind
+                                            && inv_items.first().and_then(SExpr::as_ident)
+                                                == Some("invariant")
+                                        {
+                                            let mut inv_inner = renames.enter();
+                                            let expr_start = if let Some(bvec) =
+                                                inv_items.get_mut(1)
+                                                && let SExprKind::Vector(bs) = &mut bvec.kind
+                                            {
+                                                for b in bs.iter_mut() {
+                                                    self.maybe_rename_binder(
+                                                        b,
+                                                        mark,
+                                                        &mut inv_inner,
+                                                    );
+                                                }
+                                                2
+                                            } else {
+                                                1
+                                            };
+                                            for e in
+                                                inv_items.get_mut(expr_start..).unwrap_or(&mut [])
+                                            {
+                                                self.apply_hygiene(e, mark, &mut inv_inner);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Some("splice") => {
                         for sub in items.get_mut(1..).unwrap_or(&mut []) {
                             self.apply_hygiene(sub, mark, renames);
@@ -846,6 +956,55 @@ impl Expander {
                     }
                 }
             }
+        }
+    }
+
+    fn apply_hygiene_contracts_and_body(
+        &mut self,
+        tail: &mut [SExpr],
+        mark: u32,
+        inner: &mut ScopeMap<String, String>,
+    ) {
+        let mut idx = 0;
+        while idx < tail.len() {
+            let head = tail[idx]
+                .as_list()
+                .and_then(|l| l.first())
+                .and_then(SExpr::as_ident)
+                .map(str::to_string);
+            match head.as_deref() {
+                Some("requires") => {
+                    if let SExprKind::List(clause_items) = &mut tail[idx].kind {
+                        for e in clause_items.get_mut(1..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, inner);
+                        }
+                    }
+                    idx += 1;
+                }
+                Some("ensures") => {
+                    if let SExprKind::List(clause_items) = &mut tail[idx].kind {
+                        let mut ens_inner = inner.enter();
+                        let expr_start = if let Some(bvec) = clause_items.get_mut(1)
+                            && let SExprKind::Vector(binders) = &mut bvec.kind
+                        {
+                            for b in binders.iter_mut() {
+                                self.maybe_rename_binder(b, mark, &mut ens_inner);
+                            }
+                            2
+                        } else {
+                            1
+                        };
+                        for e in clause_items.get_mut(expr_start..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, &mut ens_inner);
+                        }
+                    }
+                    idx += 1;
+                }
+                _ => break,
+            }
+        }
+        for e in &mut tail[idx..] {
+            self.apply_hygiene(e, mark, inner);
         }
     }
 

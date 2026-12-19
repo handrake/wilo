@@ -1,6 +1,6 @@
 # RFC-15: Specification Logic Expressions (`==>`, `<=>`, `forall`, `exists`) and Mathematical Integers (`int`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-12 (`docs/rfcs/rfc-12.md`), RFC-13 (`docs/rfcs/rfc-13.md`), RFC-14 (`docs/rfcs/rfc-14.md`)
 - **Target:** Spec-only logical connectives and quantifiers (`==>`, `<=>`, `forall`, `exists`), unbounded mathematical integer type `int` (`PrimType::SpecInt`) with exact arithmetic and widening conversions, `src/verify/spec_check.rs` runtime-leak prevention, and `--check-contracts` handling

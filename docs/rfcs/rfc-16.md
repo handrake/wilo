@@ -1,6 +1,6 @@
 # RFC-16: Specification Functions (`defspec`) and Erased Ghost Code (`ghost`, `let-ghost`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-13 (`docs/rfcs/rfc-13.md`), RFC-14 (`docs/rfcs/rfc-14.md`), RFC-15 (`docs/rfcs/rfc-15.md`)
 - **Target:** Top-level `(defspec ...)` specification functions, erased `(ghost ...)` / `(let-ghost ...)` expressions and `^(ghost T)` params/fields, non-interference checking in `src/verify/spec_check.rs`, and complete erasure in `src/verify/erase.rs`

@@ -762,5 +762,14 @@ pub(super) fn collect_free_locals<'a>(
                 collect_free_locals(a, bound, out);
             }
         }
+        TypedExprKind::Implies { .. }
+        | TypedExprKind::Iff { .. }
+        | TypedExprKind::Forall { .. }
+        | TypedExprKind::Exists { .. }
+        | TypedExprKind::SpecRef { .. }
+        | TypedExprKind::Ghost(_)
+        | TypedExprKind::LetGhost { .. } => {
+            unreachable!("spec/ghost expression must be erased before lowering")
+        }
     }
 }

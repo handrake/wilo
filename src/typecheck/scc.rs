@@ -1,30 +1,64 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Defn, Expr, Pattern};
+use crate::ast::{DefSpec, Defn, Expr, Pattern};
 use crate::scope::ScopeSet;
 
 /// Tarjan's SCC algorithm over top-level `defn` references, returning SCCs in
 /// dependency order (callees before callers).
+#[cfg(test)]
 pub(super) fn compute_sccs(
     defn_order: &[String],
     defn_map: &HashMap<String, &Defn>,
 ) -> Vec<Vec<String>> {
+    compute_callable_sccs(defn_order, defn_map, &HashMap::new())
+}
+
+/// Tarjan's SCC algorithm over unified top-level `defn` + `defspec` references,
+/// returning SCCs in dependency order (callees before callers).
+pub(super) fn compute_callable_sccs(
+    order: &[String],
+    defn_map: &HashMap<String, &Defn>,
+    spec_map: &HashMap<String, &DefSpec>,
+) -> Vec<Vec<String>> {
+    let known: HashSet<&str> = defn_map
+        .keys()
+        .chain(spec_map.keys())
+        .map(String::as_str)
+        .collect();
     let mut deps: HashMap<String, Vec<String>> = HashMap::new();
-    for name in defn_order {
-        let defn = defn_map[name];
-        let mut bound: ScopeSet<&str> = defn.params.iter().map(|p| p.name.as_str()).collect();
+    for name in order {
         let mut referenced = Vec::new();
-        for e in &defn.body {
-            collect_expr_refs(&e.node, &mut bound, defn_map, &mut referenced);
+        if let Some(defn) = defn_map.get(name) {
+            let mut bound: ScopeSet<&str> = defn.params.iter().map(|p| p.name.as_str()).collect();
+            for req in &defn.contract.requires {
+                collect_expr_refs(&req.node, &mut bound, &known, &mut referenced);
+            }
+            for ens in &defn.contract.ensures {
+                let mut ens_bound = bound.enter();
+                if let Some((rb, _)) = &ens.ret_binder {
+                    ens_bound.insert(rb.as_str());
+                }
+                for e in &ens.exprs {
+                    collect_expr_refs(&e.node, &mut ens_bound, &known, &mut referenced);
+                }
+            }
+            for e in &defn.body {
+                collect_expr_refs(&e.node, &mut bound, &known, &mut referenced);
+            }
+        } else if let Some(spec) = spec_map.get(name) {
+            let mut bound: ScopeSet<&str> = spec.params.iter().map(|p| p.name.as_str()).collect();
+            for e in &spec.body {
+                collect_expr_refs(&e.node, &mut bound, &known, &mut referenced);
+            }
         }
         deps.insert(name.clone(), referenced);
     }
-    tarjan_sccs(defn_order, &deps)
+    tarjan_sccs(order, &deps)
 }
 
 /// Tarjan's SCC algorithm over a named directed graph, returning SCCs in
 /// reverse topological order (callees before callers).
-pub(super) fn tarjan_sccs(
+pub(crate) fn tarjan_sccs(
     order: &[String],
     deps: &HashMap<String, Vec<String>>,
 ) -> Vec<Vec<String>> {
@@ -116,7 +150,7 @@ fn collect_pattern_binders<'a>(pat: &'a Pattern, bound: &mut ScopeSet<&'a str>) 
 fn collect_expr_refs<'a>(
     expr: &'a Expr,
     bound: &mut ScopeSet<&'a str>,
-    defn_map: &HashMap<String, &Defn>,
+    known: &HashSet<&str>,
     out: &mut Vec<String>,
 ) {
     match expr {
@@ -127,37 +161,39 @@ fn collect_expr_refs<'a>(
         | Expr::StrLit(_)
         | Expr::NilLit => {}
         Expr::Var(name) => {
-            if !bound.contains(name.as_str()) && defn_map.contains_key(name) && !out.contains(name)
+            if !bound.contains(name.as_str())
+                && known.contains(name.as_str())
+                && !out.contains(name)
             {
                 out.push(name.clone());
             }
         }
         Expr::Tuple(elems) | Expr::Array(elems) => {
             for e in elems {
-                collect_expr_refs(&e.node, bound, defn_map, out);
+                collect_expr_refs(&e.node, bound, known, out);
             }
         }
         Expr::FieldGet { target, .. } => {
-            collect_expr_refs(&target.node, bound, defn_map, out);
+            collect_expr_refs(&target.node, bound, known, out);
         }
         Expr::Match { scrutinee, arms } => {
-            collect_expr_refs(&scrutinee.node, bound, defn_map, out);
+            collect_expr_refs(&scrutinee.node, bound, known, out);
             for arm in arms {
                 let mut arm_bound = bound.enter();
                 collect_pattern_binders(&arm.pattern.node, &mut arm_bound);
                 for e in &arm.body {
-                    collect_expr_refs(&e.node, &mut arm_bound, defn_map, out);
+                    collect_expr_refs(&e.node, &mut arm_bound, known, out);
                 }
             }
         }
-        Expr::Let { bindings, body } => {
+        Expr::Let { bindings, body } | Expr::LetGhost { bindings, body } => {
             let mut local_bound = bound.enter();
             for b in bindings {
-                collect_expr_refs(&b.value.node, &mut local_bound, defn_map, out);
+                collect_expr_refs(&b.value.node, &mut local_bound, known, out);
                 local_bound.insert(b.name.as_str());
             }
             for e in body {
-                collect_expr_refs(&e.node, &mut local_bound, defn_map, out);
+                collect_expr_refs(&e.node, &mut local_bound, known, out);
             }
         }
         Expr::LetRec { bindings, body } => {
@@ -170,12 +206,24 @@ fn collect_expr_refs<'a>(
                 for p in &b.params {
                     fn_bound.insert(p.name.as_str());
                 }
+                for req in &b.contract.requires {
+                    collect_expr_refs(&req.node, &mut fn_bound, known, out);
+                }
+                for ens in &b.contract.ensures {
+                    let mut ens_bound = fn_bound.enter();
+                    if let Some((rb, _)) = &ens.ret_binder {
+                        ens_bound.insert(rb.as_str());
+                    }
+                    for e in &ens.exprs {
+                        collect_expr_refs(&e.node, &mut ens_bound, known, out);
+                    }
+                }
                 for e in &b.body {
-                    collect_expr_refs(&e.node, &mut fn_bound, defn_map, out);
+                    collect_expr_refs(&e.node, &mut fn_bound, known, out);
                 }
             }
             for e in body {
-                collect_expr_refs(&e.node, &mut local_bound, defn_map, out);
+                collect_expr_refs(&e.node, &mut local_bound, known, out);
             }
         }
         Expr::Fn { params, body, .. } => {
@@ -184,7 +232,7 @@ fn collect_expr_refs<'a>(
                 local_bound.insert(p.name.as_str());
             }
             for e in body {
-                collect_expr_refs(&e.node, &mut local_bound, defn_map, out);
+                collect_expr_refs(&e.node, &mut local_bound, known, out);
             }
         }
         Expr::If {
@@ -192,21 +240,34 @@ fn collect_expr_refs<'a>(
             then_br,
             else_br,
         } => {
-            collect_expr_refs(&cond.node, bound, defn_map, out);
-            collect_expr_refs(&then_br.node, bound, defn_map, out);
-            collect_expr_refs(&else_br.node, bound, defn_map, out);
+            collect_expr_refs(&cond.node, bound, known, out);
+            collect_expr_refs(&then_br.node, bound, known, out);
+            collect_expr_refs(&else_br.node, bound, known, out);
         }
         Expr::Do(exprs) => {
             for e in exprs {
-                collect_expr_refs(&e.node, bound, defn_map, out);
+                collect_expr_refs(&e.node, bound, known, out);
             }
         }
-        Expr::As { expr, .. } => collect_expr_refs(&expr.node, bound, defn_map, out),
+        Expr::As { expr, .. } | Expr::Ghost(expr) => {
+            collect_expr_refs(&expr.node, bound, known, out);
+        }
         Expr::Call { callee, args } => {
-            collect_expr_refs(&callee.node, bound, defn_map, out);
+            collect_expr_refs(&callee.node, bound, known, out);
             for a in args {
-                collect_expr_refs(&a.node, bound, defn_map, out);
+                collect_expr_refs(&a.node, bound, known, out);
             }
+        }
+        Expr::Implies { lhs, rhs } | Expr::Iff { lhs, rhs } => {
+            collect_expr_refs(&lhs.node, bound, known, out);
+            collect_expr_refs(&rhs.node, bound, known, out);
+        }
+        Expr::Forall { binders, body } | Expr::Exists { binders, body } => {
+            let mut inner = bound.enter();
+            for b in binders {
+                inner.insert(b.name.as_str());
+            }
+            collect_expr_refs(&body.node, &mut inner, known, out);
         }
     }
 }

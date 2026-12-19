@@ -1,21 +1,30 @@
 mod builtin;
 mod infer;
 mod pattern;
-mod scc;
+pub(crate) mod scc;
 
 pub use builtin::Builtin;
 
 use std::collections::HashMap;
 
-use crate::ast::{Program, TypeExpr};
+use crate::ast::{EffectAnnotation, Program, TypeExpr};
 use crate::span::{CompileError, Span};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
+
+#[derive(Debug, Clone)]
+pub struct TypedInvariantClause {
+    pub binders: Vec<String>,
+    pub exprs: Vec<TypedExpr>,
+    pub span: Span,
+}
 
 #[derive(Debug, Clone)]
 pub struct TypedRecordDef {
     pub name: String,
     pub type_params: Vec<TypeVarId>,
     pub fields: Vec<(String, Type)>,
+    pub ghost_fields: Vec<bool>,
+    pub invariants: Vec<TypedInvariantClause>,
     pub span: Span,
 }
 
@@ -23,6 +32,8 @@ pub struct TypedRecordDef {
 pub struct TypedVariantDef {
     pub name: String,
     pub fields: Vec<Type>,
+    pub ghost_fields: Vec<bool>,
+    pub invariant: Option<TypedInvariantClause>,
     pub span: Span,
 }
 
@@ -31,6 +42,17 @@ pub struct TypedAdtDef {
     pub name: String,
     pub type_params: Vec<TypeVarId>,
     pub variants: Vec<TypedVariantDef>,
+    pub invariants: Vec<TypedInvariantClause>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedDefSpec {
+    pub name: String,
+    pub scheme: Scheme,
+    pub params: Vec<(String, Type)>,
+    pub ret_ty: Type,
+    pub body: Vec<TypedExpr>,
     pub span: Span,
 }
 
@@ -40,15 +62,33 @@ pub struct TypedProgram {
     pub adts: HashMap<String, TypedAdtDef>,
     pub defns: HashMap<String, TypedDefn>,
     pub defn_order: Vec<String>,
+    pub specs: HashMap<String, TypedDefSpec>,
+    pub spec_order: Vec<String>,
     pub var_constraints: HashMap<TypeVarId, Constraint>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedEnsuresClause {
+    pub ret_binder: Option<String>,
+    pub exprs: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TypedContract {
+    pub requires: Vec<TypedExpr>,
+    pub ensures: Vec<TypedEnsuresClause>,
 }
 
 #[derive(Debug, Clone)]
 pub struct TypedDefn {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
+    pub ghost_params: Vec<bool>,
     pub ret_ty: Type,
+    pub contract: TypedContract,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -94,9 +134,11 @@ pub struct TypedMatchArm {
 #[derive(Debug, Clone)]
 pub struct TypedLetRecBinding {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub fn_ty: Type,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub contract: TypedContract,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -118,6 +160,10 @@ pub enum TypedExprKind {
     NilLit,
     LocalVar(String),
     DefnRef {
+        name: String,
+        type_args: Vec<Type>,
+    },
+    SpecRef {
         name: String,
         type_args: Vec<Type>,
     },
@@ -174,6 +220,27 @@ pub enum TypedExprKind {
         callee: Box<TypedExpr>,
         args: Vec<TypedExpr>,
     },
+    Implies {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    Iff {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    Forall {
+        binders: Vec<(String, Type)>,
+        body: Box<TypedExpr>,
+    },
+    Exists {
+        binders: Vec<(String, Type)>,
+        body: Box<TypedExpr>,
+    },
+    Ghost(Box<TypedExpr>),
+    LetGhost {
+        bindings: Vec<(String, Type, TypedExpr)>,
+        body: Vec<TypedExpr>,
+    },
 }
 
 #[derive(Clone)]
@@ -196,9 +263,20 @@ pub(super) enum CtorKind {
 
 #[derive(Clone)]
 pub(super) enum EnvEntry {
-    SameSccDefn { name: String, ty: Type },
-    PolyDefn { name: String, scheme: Scheme },
-    Ctor { kind: CtorKind, scheme: Scheme },
+    SameSccDefn {
+        name: String,
+        ty: Type,
+        is_spec: bool,
+    },
+    PolyDefn {
+        name: String,
+        scheme: Scheme,
+        is_spec: bool,
+    },
+    Ctor {
+        kind: CtorKind,
+        scheme: Scheme,
+    },
 }
 
 pub fn typecheck(program: &Program) -> Result<TypedProgram, CompileError> {
@@ -540,6 +618,8 @@ mod tests {
             r#"
             (defn add [x y] (+ x y))
             (defn inc [x] (+ x 1))
+            (defn div2 [x y] (/ x y))
+            (defn rem2 [x] (% x 2))
             (defn lt-fn [x y] (< x y))
             (defn same [x y] (= x y))
             (defn main [] nil)
@@ -548,10 +628,22 @@ mod tests {
         .expect("typecheck");
 
         assert_eq!(typed.defns["add"].scheme.quantified.len(), 1);
-        assert_eq!(typed.defns["add"].scheme.quantified[0].1, Constraint::NUM);
+        assert_eq!(
+            typed.defns["add"].scheme.quantified[0].1,
+            Constraint::SPEC_NUM
+        );
 
         assert_eq!(typed.defns["inc"].scheme.quantified.len(), 1);
-        assert_eq!(typed.defns["inc"].scheme.quantified[0].1, Constraint::INT);
+        assert_eq!(
+            typed.defns["inc"].scheme.quantified[0].1,
+            Constraint::SPEC_INT
+        );
+
+        assert_eq!(typed.defns["div2"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["div2"].scheme.quantified[0].1, Constraint::NUM);
+
+        assert_eq!(typed.defns["rem2"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["rem2"].scheme.quantified[0].1, Constraint::INT);
 
         assert_eq!(typed.defns["lt-fn"].scheme.quantified.len(), 1);
         assert_eq!(typed.defns["lt-fn"].scheme.quantified[0].1, Constraint::ORD);
