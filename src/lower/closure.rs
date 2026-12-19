@@ -705,7 +705,7 @@ pub(super) fn collect_free_locals<'a>(
                 }
             }
         }
-        TypedExprKind::Let { bindings, body } => {
+        TypedExprKind::Let { bindings, body, .. } => {
             let mut inner_bound = bound.enter();
             for (bname, _, binit) in bindings {
                 collect_free_locals(binit, &mut inner_bound, out);
@@ -755,6 +755,9 @@ pub(super) fn collect_free_locals<'a>(
             for e in exprs {
                 collect_free_locals(e, bound, out);
             }
+        }
+        TypedExprKind::Qualify { expr: inner, .. } => {
+            collect_free_locals(inner, bound, out);
         }
         TypedExprKind::Call { callee, args } => {
             collect_free_locals(callee, bound, out);

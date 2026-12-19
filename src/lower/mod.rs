@@ -88,9 +88,12 @@ pub enum ArrayTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArrayHelper {
     Make(ArrayTarget),
+    Clone(ArrayTarget),
     Init(ArrayTarget, SigId),
     Get(ArrayTarget),
     Set(ArrayTarget),
+    SetInPlace(ArrayTarget),
+    SwapInPlace(ArrayTarget),
     Slice(ArrayTarget),
     Concat(ArrayTarget),
     Push(ArrayTarget),
