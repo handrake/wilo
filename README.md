@@ -129,6 +129,9 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Language & Tooling Roadmap
+- [RFC-84: Module System (`require`, `:as`, `:refer`, and Module-Private Visibility)](docs/rfcs/rfc-84.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
