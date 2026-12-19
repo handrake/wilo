@@ -1,6 +1,7 @@
 pub mod contracts;
 pub mod effects;
 pub mod erase;
+pub mod safety;
 pub mod spec_check;
 
 use std::collections::HashSet;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 
 use crate::ast::EffectAnnotation;
 use crate::span::{CompileError, Span};
-use crate::typecheck::{Builtin, TypedExpr, TypedExprKind, TypedProgram};
+use crate::typecheck::{TypedExpr, TypedExprKind, TypedProgram};
 
 /// Compilation and verification mode controlling how `src/verify/` processes `TypedProgram`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -403,6 +404,22 @@ pub fn verify_program(
         for expr in &defn.body {
             collect_expr_obligations(program, fn_name, expr, options.solver, &mut obligations);
         }
+        for safety_ob in safety::collect_safety_obligations(program, fn_name) {
+            let kind = match safety_ob.reason {
+                safety::SafetyReason::AssertFailed | safety::SafetyReason::ReachableUnreachable => {
+                    ObligationKind::Assertion
+                }
+                _ => ObligationKind::SafetyTrapFree,
+            };
+            obligations.push(ObligationResult {
+                function: safety_ob.function,
+                kind,
+                label: safety_ob.reason.as_str().to_string(),
+                span: safety_ob.span,
+                status: phase1_obligation_status(options.solver),
+                elapsed_ms: 0,
+            });
+        }
     }
 
     Ok(VerifyReport {
@@ -571,23 +588,6 @@ fn collect_expr_obligations(
                                 });
                             }
                         }
-                    }
-                }
-                TypedExprKind::BuiltinRef { builtin, .. } => {
-                    let label = match builtin {
-                        Builtin::Assert => Some("assert"),
-                        Builtin::Unreachable => Some("unreachable"),
-                        _ => None,
-                    };
-                    if let Some(label) = label {
-                        out.push(ObligationResult {
-                            function: fn_name.to_string(),
-                            kind: ObligationKind::Assertion,
-                            label: label.to_string(),
-                            span: expr.span,
-                            status: phase1_obligation_status(solver),
-                            elapsed_ms: 0,
-                        });
                     }
                 }
                 _ => {}

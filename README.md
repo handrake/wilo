@@ -136,7 +136,7 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-15: Specification Logic Expressions (`==>`, `<=>`, `forall`, `exists`) and Mathematical Integers (`int`)](docs/rfcs/rfc-15.md) — Implemented
 - [RFC-16: Specification Functions (`defspec`) and Erased Ghost Code (`ghost`, `let-ghost`)](docs/rfcs/rfc-16.md) — Implemented
 - [RFC-17: Data Invariants on Records (`defrecord`) and Algebraic Data Types (`deftype`)](docs/rfcs/rfc-17.md) — Implemented
-- [RFC-18: Formal Operational Semantics and Trap-Freedom Safety Obligations](docs/rfcs/rfc-18.md) — Draft
+- [RFC-18: Formal Operational Semantics and Trap-Freedom Safety Obligations](docs/rfcs/rfc-18.md) — Implemented
 
 ## Contributing
 

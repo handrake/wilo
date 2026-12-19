@@ -1,6 +1,6 @@
 # RFC-18: Formal Operational Semantics and Trap-Freedom Safety Obligations
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-3 (`docs/rfcs/rfc-3.md`), RFC-5 (`docs/rfcs/rfc-5.md`), RFC-6 (`docs/rfcs/rfc-6.md`), RFC-8 (`docs/rfcs/rfc-8.md`), RFC-11 (`docs/rfcs/rfc-11.md`), RFC-13 (`docs/rfcs/rfc-13.md`), RFC-15 (`docs/rfcs/rfc-15.md`)
 - **Target:** Formal big-step operational semantics of Wilo expressions and the exact Safety Verification Condition (VC) table proving a verified / `^total` function can never trap in `wasmtime`
