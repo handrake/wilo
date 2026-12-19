@@ -129,6 +129,13 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 5: Formally Verified Standard Library (`std/`) (RFC-43 – RFC-47)
+- [RFC-43: Specification Standard Library (`std/spec.wilo`) and Verified `Option` / `Result`](docs/rfcs/rfc-43.md) — Draft
+- [RFC-44: Formally Verified Persistent Vector (`std/vec.wilo`)](docs/rfcs/rfc-44.md) — Draft
+- [RFC-45: Formally Verified Persistent AVL Tree (`std/ordmap.wilo`)](docs/rfcs/rfc-45.md) — Draft
+- [RFC-46: Formally Verified Persistent HAMT (`std/hashmap.wilo`)](docs/rfcs/rfc-46.md) — Draft
+- [RFC-47: Formally Verified Binary Framing and UTF-8 Codecs (`std/bytes_codec.wilo`)](docs/rfcs/rfc-47.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
