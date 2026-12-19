@@ -267,21 +267,21 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
                     }
                 }
 
-                if let Some(ann) = defn.effect {
-                    if defn_effects[name] == Effect::Effectful {
-                        let ann_str = match ann {
-                            EffectAnnotation::Pure => "^pure",
-                            EffectAnnotation::Total => "^total",
-                        };
-                        let (span, detail) = first_effectful.unwrap_or_else(|| {
-                            (defn.span, "performs an effectful operation".to_string())
-                        });
-                        return Err(CompileError::new(
-                            "effects",
-                            format!("`{name}` is annotated `{ann_str}`, but {detail}"),
-                            span,
-                        ));
-                    }
+                if let Some(ann) = defn.effect
+                    && defn_effects[name] == Effect::Effectful
+                {
+                    let ann_str = match ann {
+                        EffectAnnotation::Pure => "^pure",
+                        EffectAnnotation::Total => "^total",
+                    };
+                    let (span, detail) = first_effectful.unwrap_or_else(|| {
+                        (defn.span, "performs an effectful operation".to_string())
+                    });
+                    return Err(CompileError::new(
+                        "effects",
+                        format!("`{name}` is annotated `{ann_str}`, but {detail}"),
+                        span,
+                    ));
                 }
             } else if let Some(spec) = program.specs.get(name) {
                 let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
@@ -866,24 +866,25 @@ fn validate_letrec_annotations(
                 infer_letrec_bindings(bindings, defn_effects, var_constraints, &mut inner);
             for (b, le) in bindings.iter().zip(results.iter()) {
                 inner.insert(b.name.clone(), Some(le.effect));
-                if let Some(ann) = b.effect {
-                    if le.effect == Effect::Effectful {
-                        let ann_str = match ann {
-                            EffectAnnotation::Pure => "^pure",
-                            EffectAnnotation::Total => "^total",
-                        };
-                        let (span, detail) = le.first_effectful.clone().unwrap_or_else(|| {
-                            (b.span, "performs an effectful operation".to_string())
-                        });
-                        return Err(CompileError::new(
-                            "effects",
-                            format!(
-                                "`letrec` binding `{}` is annotated `{ann_str}`, but {detail}",
-                                b.name
-                            ),
-                            span,
-                        ));
-                    }
+                if let Some(ann) = b.effect
+                    && le.effect == Effect::Effectful
+                {
+                    let ann_str = match ann {
+                        EffectAnnotation::Pure => "^pure",
+                        EffectAnnotation::Total => "^total",
+                    };
+                    let (span, detail) = le
+                        .first_effectful
+                        .clone()
+                        .unwrap_or_else(|| (b.span, "performs an effectful operation".to_string()));
+                    return Err(CompileError::new(
+                        "effects",
+                        format!(
+                            "`letrec` binding `{}` is annotated `{ann_str}`, but {detail}",
+                            b.name
+                        ),
+                        span,
+                    ));
                 }
             }
             for b in bindings {

@@ -372,10 +372,10 @@ pub fn verify_program(
 
     let mut obligations = Vec::new();
     for fn_name in &program.defn_order {
-        if let Some(ref allow) = filter {
-            if !allow.contains(fn_name.as_str()) {
-                continue;
-            }
+        if let Some(ref allow) = filter
+            && !allow.contains(fn_name.as_str())
+        {
+            continue;
         }
         let defn = &program.defns[fn_name];
         if defn.effect == Some(EffectAnnotation::Total) && summary.recursive_defns.contains(fn_name)

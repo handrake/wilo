@@ -198,12 +198,13 @@ fn run_verify(args: &[String]) {
             }
             "--emit-smt2" => {
                 emit_smt2_requested = true;
-                if let Some(next) = args.get(i + 1) {
-                    if !next.starts_with('-') && !next.ends_with(".wilo") {
-                        options.emit_smt2 = Some(PathBuf::from(next));
-                        i += 2;
-                        continue;
-                    }
+                if let Some(next) = args.get(i + 1)
+                    && !next.starts_with('-')
+                    && !next.ends_with(".wilo")
+                {
+                    options.emit_smt2 = Some(PathBuf::from(next));
+                    i += 2;
+                    continue;
                 }
                 i += 1;
             }

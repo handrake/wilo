@@ -619,10 +619,10 @@ impl TypeChecker {
                 let mut typed_invs = Vec::with_capacity(adt.invariants.len());
                 for inv in &adt.invariants {
                     let mut env = ScopeMap::new();
-                    if let Some((self_name, _)) = inv.binders.first() {
-                        if self_name != "_" {
-                            env.insert(self_name.clone(), self_ty.clone());
-                        }
+                    if let Some((self_name, _)) = inv.binders.first()
+                        && self_name != "_"
+                    {
+                        env.insert(self_name.clone(), self_ty.clone());
                     }
                     let mut exprs = Vec::with_capacity(inv.exprs.len());
                     for e in &inv.exprs {

@@ -162,12 +162,12 @@ fn instrument_expr(
                     record_name,
                     type_args,
                 } => {
-                    if let Some(rec) = ctx.records.get(record_name).cloned() {
-                        if !rec.invariants.is_empty() {
-                            let subst = build_type_subst(&rec.type_params, type_args);
-                            let wrapped = instrument_record_ctor(expr.clone(), &rec, &subst, ctx)?;
-                            *expr = wrapped;
-                        }
+                    if let Some(rec) = ctx.records.get(record_name).cloned()
+                        && !rec.invariants.is_empty()
+                    {
+                        let subst = build_type_subst(&rec.type_params, type_args);
+                        let wrapped = instrument_record_ctor(expr.clone(), &rec, &subst, ctx)?;
+                        *expr = wrapped;
                     }
                 }
                 TypedExprKind::VariantCtorRef {

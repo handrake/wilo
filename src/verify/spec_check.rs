@@ -219,16 +219,16 @@ fn check_expr(
 
         TypedExprKind::DefnRef { name, type_args } => {
             if ctx == ExprContext::Runtime {
-                if let Some(defn) = program.defns.get(name) {
-                    if defn.ghost_params.iter().any(|&g| g) {
-                        return Err(CompileError::new(
-                            "spec",
-                            format!(
-                                "function `{name}` with `^(ghost ...)` parameters cannot be used as a first-class runtime value"
-                            ),
-                            expr.span,
-                        ));
-                    }
+                if let Some(defn) = program.defns.get(name)
+                    && defn.ghost_params.iter().any(|&g| g)
+                {
+                    return Err(CompileError::new(
+                        "spec",
+                        format!(
+                            "function `{name}` with `^(ghost ...)` parameters cannot be used as a first-class runtime value"
+                        ),
+                        expr.span,
+                    ));
                 }
                 check_no_spec_int_args(type_args, expr.span)?;
             }
@@ -251,16 +251,16 @@ fn check_expr(
             type_args,
         } => {
             if ctx == ExprContext::Runtime {
-                if let Some(rec) = program.records.get(record_name) {
-                    if rec.ghost_fields.iter().any(|&g| g) {
-                        return Err(CompileError::new(
-                            "spec",
-                            format!(
-                                "record constructor `{record_name}` with `^(ghost ...)` fields cannot be used as a first-class runtime value"
-                            ),
-                            expr.span,
-                        ));
-                    }
+                if let Some(rec) = program.records.get(record_name)
+                    && rec.ghost_fields.iter().any(|&g| g)
+                {
+                    return Err(CompileError::new(
+                        "spec",
+                        format!(
+                            "record constructor `{record_name}` with `^(ghost ...)` fields cannot be used as a first-class runtime value"
+                        ),
+                        expr.span,
+                    ));
                 }
                 check_no_spec_int_args(type_args, expr.span)?;
             }
@@ -274,16 +274,16 @@ fn check_expr(
             type_args,
         } => {
             if ctx == ExprContext::Runtime {
-                if let Some(adt) = program.adts.get(adt_name) {
-                    if adt.variants[*variant_idx].ghost_fields.iter().any(|&g| g) {
-                        return Err(CompileError::new(
-                            "spec",
-                            format!(
-                                "variant constructor `{variant_name}` with `^(ghost ...)` fields cannot be used as a first-class runtime value"
-                            ),
-                            expr.span,
-                        ));
-                    }
+                if let Some(adt) = program.adts.get(adt_name)
+                    && adt.variants[*variant_idx].ghost_fields.iter().any(|&g| g)
+                {
+                    return Err(CompileError::new(
+                        "spec",
+                        format!(
+                            "variant constructor `{variant_name}` with `^(ghost ...)` fields cannot be used as a first-class runtime value"
+                        ),
+                        expr.span,
+                    ));
                 }
                 check_no_spec_int_args(type_args, expr.span)?;
             }
@@ -327,17 +327,17 @@ fn check_expr(
             field_index,
         } => {
             if ctx == ExprContext::Runtime {
-                if let Some(rec) = program.records.get(record_name) {
-                    if rec.ghost_fields.get(*field_index).copied().unwrap_or(false) {
-                        let fname = &rec.fields[*field_index].0;
-                        return Err(CompileError::new(
-                            "spec",
-                            format!(
-                                "ghost field `{record_name}.{fname}` cannot be accessed in runtime expression"
-                            ),
-                            expr.span,
-                        ));
-                    }
+                if let Some(rec) = program.records.get(record_name)
+                    && rec.ghost_fields.get(*field_index).copied().unwrap_or(false)
+                {
+                    let fname = &rec.fields[*field_index].0;
+                    return Err(CompileError::new(
+                        "spec",
+                        format!(
+                            "ghost field `{record_name}.{fname}` cannot be accessed in runtime expression"
+                        ),
+                        expr.span,
+                    ));
                 }
                 check_no_spec_int_args(type_args, expr.span)?;
             }
@@ -718,24 +718,24 @@ fn check_spec_structural_calls(
 ) -> Result<(), CompileError> {
     match &expr.kind {
         TypedExprKind::Call { callee, args } => {
-            if let TypedExprKind::SpecRef { name, .. } = &callee.kind {
-                if name == spec_name {
-                    let has_decreasing_subterm = args.iter().any(|arg| {
-                        if let TypedExprKind::LocalVar(v) = &arg.kind {
-                            subterms.get(v).copied().unwrap_or(false)
-                        } else {
-                            false
-                        }
-                    });
-                    if !has_decreasing_subterm {
-                        return Err(CompileError::new(
-                            "spec",
-                            format!(
-                                "recursive invariant predicate `{spec_name}` on `deftype {adt_name}` is not structurally decreasing at recursive call"
-                            ),
-                            expr.span.merge(inv_span),
-                        ));
+            if let TypedExprKind::SpecRef { name, .. } = &callee.kind
+                && name == spec_name
+            {
+                let has_decreasing_subterm = args.iter().any(|arg| {
+                    if let TypedExprKind::LocalVar(v) = &arg.kind {
+                        subterms.get(v).copied().unwrap_or(false)
+                    } else {
+                        false
                     }
+                });
+                if !has_decreasing_subterm {
+                    return Err(CompileError::new(
+                        "spec",
+                        format!(
+                            "recursive invariant predicate `{spec_name}` on `deftype {adt_name}` is not structurally decreasing at recursive call"
+                        ),
+                        expr.span.merge(inv_span),
+                    ));
                 }
             }
             check_spec_structural_calls(callee, spec_name, adt_name, subterms, inv_span)?;

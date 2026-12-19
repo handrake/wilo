@@ -155,10 +155,10 @@ fn erase_expr(expr: &mut TypedExpr, maps: &EraseMaps) {
             ..
         } => {
             erase_expr(target, maps);
-            if let Some(remap) = maps.record_field_remap.get(record_name) {
-                if let Some(Some(new_idx)) = remap.get(*field_index) {
-                    *field_index = *new_idx;
-                }
+            if let Some(remap) = maps.record_field_remap.get(record_name)
+                && let Some(Some(new_idx)) = remap.get(*field_index)
+            {
+                *field_index = *new_idx;
             }
         }
         TypedExprKind::If {
@@ -226,24 +226,24 @@ fn erase_expr(expr: &mut TypedExpr, maps: &EraseMaps) {
                 _ => None,
             };
 
-            if let Some(mask) = ghost_mask {
-                if mask.iter().any(|&g| g) {
-                    let mut kept_args = Vec::new();
-                    for (arg, &is_ghost) in args.drain(..).zip(mask.iter()) {
-                        if !is_ghost {
-                            kept_args.push(arg);
-                        }
+            if let Some(mask) = ghost_mask
+                && mask.iter().any(|&g| g)
+            {
+                let mut kept_args = Vec::new();
+                for (arg, &is_ghost) in args.drain(..).zip(mask.iter()) {
+                    if !is_ghost {
+                        kept_args.push(arg);
                     }
-                    *args = kept_args;
-                    if let Type::Func(param_tys, ret_ty) = &callee.ty {
-                        let kept_tys = param_tys
-                            .iter()
-                            .zip(mask.iter())
-                            .filter(|(_, is_g)| !**is_g)
-                            .map(|(t, _)| t.clone())
-                            .collect();
-                        callee.ty = Type::Func(kept_tys, ret_ty.clone());
-                    }
+                }
+                *args = kept_args;
+                if let Type::Func(param_tys, ret_ty) = &callee.ty {
+                    let kept_tys = param_tys
+                        .iter()
+                        .zip(mask.iter())
+                        .filter(|(_, is_g)| !**is_g)
+                        .map(|(t, _)| t.clone())
+                        .collect();
+                    callee.ty = Type::Func(kept_tys, ret_ty.clone());
                 }
             }
 
@@ -270,16 +270,16 @@ fn erase_pattern(pat: &mut TypedPattern, maps: &EraseMaps) {
         TypedPatternKind::Record {
             record_name, args, ..
         } => {
-            if let Some(mask) = maps.record_ghost_fields.get(record_name) {
-                if mask.iter().any(|&g| g) {
-                    let kept: Vec<TypedPattern> = args
-                        .drain(..)
-                        .zip(mask.iter())
-                        .filter(|(_, is_g)| !**is_g)
-                        .map(|(p, _)| p)
-                        .collect();
-                    *args = kept;
-                }
+            if let Some(mask) = maps.record_ghost_fields.get(record_name)
+                && mask.iter().any(|&g| g)
+            {
+                let kept: Vec<TypedPattern> = args
+                    .drain(..)
+                    .zip(mask.iter())
+                    .filter(|(_, is_g)| !**is_g)
+                    .map(|(p, _)| p)
+                    .collect();
+                *args = kept;
             }
             for p in args {
                 erase_pattern(p, maps);
@@ -294,16 +294,15 @@ fn erase_pattern(pat: &mut TypedPattern, maps: &EraseMaps) {
             if let Some(mask) = maps
                 .variant_ghost_fields
                 .get(&(adt_name.clone(), *variant_idx))
+                && mask.iter().any(|&g| g)
             {
-                if mask.iter().any(|&g| g) {
-                    let kept: Vec<TypedPattern> = args
-                        .drain(..)
-                        .zip(mask.iter())
-                        .filter(|(_, is_g)| !**is_g)
-                        .map(|(p, _)| p)
-                        .collect();
-                    *args = kept;
-                }
+                let kept: Vec<TypedPattern> = args
+                    .drain(..)
+                    .zip(mask.iter())
+                    .filter(|(_, is_g)| !**is_g)
+                    .map(|(p, _)| p)
+                    .collect();
+                *args = kept;
             }
             for p in args {
                 erase_pattern(p, maps);
