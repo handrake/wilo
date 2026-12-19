@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Functional Storage & LSM Roadmap — Phase 2: Persistent Ordered Data Structures & Functional MemTable (RFC-60 – RFC-65)
+- [RFC-60: Persistent Priority Queues (`std/heap.wilo`) and Streaming K-Way Merge (`std/kmerge.wilo`)](docs/rfcs/rfc-60.md) — Draft
+- [RFC-61: High-Fanout Persistent B+Tree Ordered Map (`std/btree.wilo`)](docs/rfcs/rfc-61.md) — Draft
+- [RFC-62: Persistent Adaptive Radix Tree for Byte Keys (`std/art.wilo`)](docs/rfcs/rfc-62.md) — Draft
+- [RFC-63: Persistent 2-3 Finger Tree (`std/fingertree.wilo`) for Deques, Weighted Sequences, and Interval Catalogs](docs/rfcs/rfc-63.md) — Draft
+- [RFC-64: Freeze-on-Exit Transient Tree Builders and Uniqueness-Backed Batch Updates (`std/btree_builder.wilo`)](docs/rfcs/rfc-64.md) — Draft
+- [RFC-65: MVCC Internal Keys, WriteBatches, and Functional MemTable (`std/memtable.wilo`)](docs/rfcs/rfc-65.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
