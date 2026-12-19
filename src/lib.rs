@@ -9,6 +9,7 @@ pub mod sexpr;
 pub mod span;
 pub mod typecheck;
 pub mod types;
+pub mod verify;
 
 use span::{CompileError, Span};
 
@@ -32,12 +33,31 @@ pub fn expand_to_source(source: &str) -> Result<String, CompileError> {
 }
 
 pub fn compile_to_wat(source: &str) -> Result<String, CompileError> {
+    compile_to_wat_with_options(source, &verify::CompileOptions::default())
+}
+
+pub fn compile_to_wat_with_options(
+    source: &str,
+    options: &verify::CompileOptions,
+) -> Result<String, CompileError> {
+    let forms = sexpr::read(source)?;
+    let expanded = macro_expand::expand(&forms)?;
+    let program = parser::parse_sexprs(&expanded, source.len())?;
+    let mut typed = typecheck::typecheck(&program)?;
+    verify::prepare_for_lowering(&mut typed, options.verify_mode)?;
+    let lowered = lower::lower(&typed)?;
+    Ok(emit_wat::emit_wat(&lowered))
+}
+
+pub fn verify_to_report(
+    source: &str,
+    options: &verify::VerifyOptions,
+) -> Result<verify::VerifyReport, CompileError> {
     let forms = sexpr::read(source)?;
     let expanded = macro_expand::expand(&forms)?;
     let program = parser::parse_sexprs(&expanded, source.len())?;
     let typed = typecheck::typecheck(&program)?;
-    let lowered = lower::lower(&typed)?;
-    Ok(emit_wat::emit_wat(&lowered))
+    verify::verify_program(&typed, options)
 }
 
 /// Expands macros across one or more `(filename, source)` pairs and returns
@@ -49,12 +69,30 @@ pub fn expand_sources_to_source(sources: &[(&str, &str)]) -> Result<String, Sour
 /// Compiles one or more `(filename, source)` pairs as a single module,
 /// preserving per-file source locations in diagnostics.
 pub fn compile_sources_to_wat(sources: &[(&str, &str)]) -> Result<String, SourceFileError> {
-    run_multi_source(sources, compile_to_wat)
+    compile_sources_to_wat_with_options(sources, &verify::CompileOptions::default())
 }
 
-fn run_multi_source<F>(sources: &[(&str, &str)], f: F) -> Result<String, SourceFileError>
+/// Compiles one or more `(filename, source)` pairs with explicit `CompileOptions`,
+/// preserving per-file source locations in diagnostics.
+pub fn compile_sources_to_wat_with_options(
+    sources: &[(&str, &str)],
+    options: &verify::CompileOptions,
+) -> Result<String, SourceFileError> {
+    run_multi_source(sources, |src| compile_to_wat_with_options(src, options))
+}
+
+/// Runs static verification over one or more `(filename, source)` pairs,
+/// preserving per-file source locations in frontend diagnostics.
+pub fn verify_sources(
+    sources: &[(&str, &str)],
+    options: &verify::VerifyOptions,
+) -> Result<verify::VerifyReport, SourceFileError> {
+    run_multi_source(sources, |src| verify_to_report(src, options))
+}
+
+fn run_multi_source<T, F>(sources: &[(&str, &str)], f: F) -> Result<T, SourceFileError>
 where
-    F: Fn(&str) -> Result<String, CompileError>,
+    F: Fn(&str) -> Result<T, CompileError>,
 {
     if sources.is_empty() {
         return Err(SourceFileError {

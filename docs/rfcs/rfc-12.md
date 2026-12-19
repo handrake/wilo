@@ -1,6 +1,6 @@
 # RFC-12: Formal Verification Architecture, Specification Erasure, and `wilo verify` Pipeline
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-4 (`docs/rfcs/rfc-4.md`), RFC-5 (`docs/rfcs/rfc-5.md`), RFC-8 (`docs/rfcs/rfc-8.md`), RFC-11 (`docs/rfcs/rfc-11.md`)
 - **Target:** Master verification architecture (RFC-12–RFC-53), post-typecheck `src/verify/` pipeline with zero-overhead erasure before `src/lower/`, `wilo verify` CLI skeleton, and `VerifyReport` data model
