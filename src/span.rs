@@ -52,7 +52,7 @@ impl CompileError {
         let end_byte =
             clamp_char_boundary(source, self.span.end.clamp(info.start_byte, info.line_end));
         let caret_len = if end_byte > info.start_byte {
-            source[info.start_byte..end_byte].chars().count().max(1)
+            count_utf8_chars(&source[info.start_byte..end_byte]).max(1)
         } else {
             1
         };
@@ -102,24 +102,35 @@ fn clamp_char_boundary(s: &str, mut byte_offset: usize) -> usize {
     byte_offset
 }
 
-fn line_info(source: &str, byte_offset: usize) -> LineInfo<'_> {
-    let clamped = clamp_char_boundary(source, byte_offset);
-    let mut line = 1;
-    let mut line_start = 0;
-    for (idx, ch) in source.char_indices() {
-        if idx >= clamped {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            line_start = idx + 1;
+fn count_utf8_chars(s: &str) -> usize {
+    let mut count = 0;
+    for &b in s.as_bytes() {
+        // In valid UTF-8, continuation bytes match `10xxxxxx` (`(b & 0xC0) == 0x80`).
+        if (b & 0xC0) != 0x80 {
+            count += 1;
         }
     }
-    let line_end = source[line_start..]
-        .find('\n')
-        .map(|off| line_start + off)
-        .unwrap_or(source.len());
-    let col = source[line_start..clamped].chars().count() + 1;
+    count
+}
+
+fn line_info(source: &str, byte_offset: usize) -> LineInfo<'_> {
+    let clamped = clamp_char_boundary(source, byte_offset);
+    let bytes = source.as_bytes();
+    let mut line = 1;
+    let mut line_start = 0;
+    let mut i = 0;
+    while i < clamped {
+        if bytes[i] == b'\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+        i += 1;
+    }
+    let mut line_end = line_start;
+    while line_end < bytes.len() && bytes[line_end] != b'\n' {
+        line_end += 1;
+    }
+    let col = count_utf8_chars(&source[line_start..clamped]) + 1;
     LineInfo {
         line,
         col,
@@ -176,5 +187,190 @@ mod tests {
         let e_lines: Vec<&str> = eof_fmt.lines().collect();
         assert_eq!(e_lines[0], "a.wilo:2:7: parse error: eof");
         assert_eq!(e_lines[3], "  |       ^");
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Build a symbolic valid UTF-8 string of up to 4 bytes covering 1-, 2-, 3-,
+    /// and 4-byte scalars as well as ASCII newlines.
+    fn any_utf8_bytes_up_to_4() -> ([u8; 4], usize) {
+        let mut buf = [0u8; 4];
+        let mut len = 0usize;
+
+        match kani::any::<u8>() {
+            // Empty string
+            0 => {}
+            // 1..=4 ASCII bytes (including '\n')
+            1 => {
+                let n: usize = kani::any();
+                kani::assume((1..=4).contains(&n));
+                for i in 0..n {
+                    let b: u8 = kani::any();
+                    kani::assume(b < 0x80);
+                    buf[i] = b;
+                }
+                len = n;
+            }
+            // Optional ASCII + 2-byte UTF-8 scalar (e.g., U+0080..U+07FF) + optional ASCII
+            2 => {
+                let prefix = kani::any::<bool>();
+                if prefix {
+                    let b: u8 = kani::any();
+                    kani::assume(b < 0x80);
+                    buf[len] = b;
+                    len += 1;
+                }
+                // Valid 2-byte UTF-8: [0xC2..=0xDF, 0x80..=0xBF]
+                let b0: u8 = kani::any();
+                let b1: u8 = kani::any();
+                kani::assume((0xC2..=0xDF).contains(&b0));
+                kani::assume((0x80..=0xBF).contains(&b1));
+                buf[len] = b0;
+                buf[len + 1] = b1;
+                len += 2;
+                if kani::any::<bool>() {
+                    let b: u8 = kani::any();
+                    kani::assume(b < 0x80);
+                    buf[len] = b;
+                    len += 1;
+                }
+            }
+            // 3-byte UTF-8 scalar (e.g., Hangul '쌍' = E3..ED.. etc.) + optional ASCII
+            3 => {
+                // Valid 3-byte UTF-8 in U+1000..U+CFFF: [0xE1..=0xEC, 0x80..=0xBF, 0x80..=0xBF]
+                let b0: u8 = kani::any();
+                let b1: u8 = kani::any();
+                let b2: u8 = kani::any();
+                kani::assume((0xE1..=0xEC).contains(&b0));
+                kani::assume((0x80..=0xBF).contains(&b1));
+                kani::assume((0x80..=0xBF).contains(&b2));
+                buf[0] = b0;
+                buf[1] = b1;
+                buf[2] = b2;
+                len = 3;
+                if kani::any::<bool>() {
+                    let b: u8 = kani::any();
+                    kani::assume(b < 0x80);
+                    buf[3] = b;
+                    len = 4;
+                }
+            }
+            // 4-byte UTF-8 scalar (e.g., emoji U+10000..U+3FFFF)
+            4 => {
+                // Valid 4-byte UTF-8 in U+40000..U+FFFFF: [0xF1..=0xF3, 0x80..=0xBF, ...]
+                let b0: u8 = kani::any();
+                let b1: u8 = kani::any();
+                let b2: u8 = kani::any();
+                let b3: u8 = kani::any();
+                kani::assume((0xF1..=0xF3).contains(&b0));
+                kani::assume((0x80..=0xBF).contains(&b1));
+                kani::assume((0x80..=0xBF).contains(&b2));
+                kani::assume((0x80..=0xBF).contains(&b3));
+                buf = [b0, b1, b2, b3];
+                len = 4;
+            }
+            _ => {
+                kani::assume(false);
+                unreachable!()
+            }
+        }
+
+        (buf, len)
+    }
+
+    #[kani::proof]
+    fn verify_span_merge_lattice() {
+        let a = Span::new(kani::any(), kani::any());
+        let b = Span::new(kani::any(), kani::any());
+        let c = Span::new(kani::any(), kani::any());
+
+        // Commutativity
+        assert_eq!(a.merge(b), b.merge(a));
+        // Idempotence
+        assert_eq!(a.merge(a), a);
+        // Associativity
+        assert_eq!(a.merge(b).merge(c), a.merge(b.merge(c)));
+
+        // Containment
+        let m = a.merge(b);
+        assert!(m.start <= a.start && m.start <= b.start);
+        assert!(m.end >= a.end && m.end >= b.end);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_clamp_char_boundary() {
+        let (buf, len) = any_utf8_bytes_up_to_4();
+        let s = std::str::from_utf8(&buf[..len]).unwrap();
+        let off: usize = kani::any();
+
+        let clamped = clamp_char_boundary(s, off);
+        let upper = off.min(s.len());
+
+        assert!(clamped <= s.len());
+        assert!(clamped <= off);
+        assert!(s.is_char_boundary(clamped));
+
+        // Maximality: no larger char boundary exists in (clamped..=upper].
+        let mut idx = clamped + 1;
+        while idx <= upper {
+            assert!(!s.is_char_boundary(idx));
+            idx += 1;
+        }
+
+        kani::cover!(off > s.len(), "offset beyond end of string");
+        kani::cover!(clamped < upper, "offset inside multi-byte UTF-8 scalar");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_line_info_total() {
+        // Choose from representative 0..=4-byte valid UTF-8 sources covering empty,
+        // single-line, multi-line, trailing-newline, and multi-byte UTF-8 shapes.
+        let s: &str = match kani::any::<u8>() {
+            0 => "",
+            1 => "a",
+            2 => "\n",
+            3 => "a\nb",
+            4 => "a\n\nb",
+            5 => "쌍",
+            6 => "쌍\na",
+            7 => "a\n쌍",
+            8 => "é\n",
+            9 => "🦀a",
+            _ => {
+                kani::assume(false);
+                unreachable!()
+            }
+        };
+        let start_off: usize = kani::any();
+        let end_off: usize = kani::any();
+
+        let info = line_info(s, start_off);
+        assert!(info.line >= 1);
+        assert!(info.col >= 1);
+        assert!(info.start_byte <= info.line_end);
+        assert!(info.line_end <= s.len());
+        assert!(s.is_char_boundary(info.start_byte));
+        assert!(s.is_char_boundary(info.line_end));
+        assert!(!info.line_text.as_bytes().contains(&b'\n'));
+
+        // Verify the exact span-end clamping and caret calculation used by `format_with_source`
+        let end_byte = clamp_char_boundary(s, end_off.clamp(info.start_byte, info.line_end));
+        assert!(end_byte >= info.start_byte);
+        assert!(end_byte <= info.line_end);
+        assert!(s.is_char_boundary(end_byte));
+        let caret_len = if end_byte > info.start_byte {
+            count_utf8_chars(&s[info.start_byte..end_byte]).max(1)
+        } else {
+            1
+        };
+        assert!(caret_len >= 1);
+
+        kani::cover!(info.line > 1, "multiline source");
+        kani::cover!(end_off < start_off, "reversed span endpoints");
     }
 }

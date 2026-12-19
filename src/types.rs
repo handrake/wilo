@@ -293,28 +293,73 @@ impl ConcreteType {
     }
 }
 
+/// Encode a single Unicode scalar into a valid ASCII WAT identifier fragment
+/// (`[a-zA-Z0-9_]+`). Max output length is 7 bytes (`u10ffff`).
+fn sanitize_wat_char(ch: char) -> ([u8; 7], usize) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 7];
+    let slice: &[u8] = match ch {
+        'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => {
+            buf[0] = ch as u8;
+            return (buf, 1);
+        }
+        '-' => {
+            buf[0] = b'_';
+            return (buf, 1);
+        }
+        '+' => b"add",
+        '*' => b"mul",
+        '/' => b"div",
+        '%' => b"rem",
+        '=' => b"eq",
+        '!' => b"_bang",
+        '?' => b"_q",
+        '<' => b"lt",
+        '>' => b"gt",
+        _ => {
+            buf[0] = b'u';
+            let val = ch as u32;
+            if val == 0 {
+                buf[1] = b'0';
+                return (buf, 2);
+            }
+            let mut rev = [0u8; 6];
+            let mut n = 0;
+            let mut v = val;
+            while v != 0 {
+                rev[n] = HEX[(v & 0x0f) as usize];
+                v >>= 4;
+                n += 1;
+            }
+            let mut i = 0;
+            while i < n {
+                buf[1 + i] = rev[n - 1 - i];
+                i += 1;
+            }
+            return (buf, 1 + n);
+        }
+    };
+    let mut i = 0;
+    while i < slice.len() {
+        buf[i] = slice[i];
+        i += 1;
+    }
+    (buf, slice.len())
+}
+
 /// Sanitize an arbitrary Wilo identifier or type name into a valid, ASCII-only
 /// WAT identifier fragment (`[a-zA-Z_][a-zA-Z0-9_]*`). Idempotent on its own output.
 pub fn sanitize_wat_ident(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        match ch {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => out.push(ch),
-            '-' => out.push('_'),
-            '+' => out.push_str("add"),
-            '*' => out.push_str("mul"),
-            '/' => out.push_str("div"),
-            '%' => out.push_str("rem"),
-            '=' => out.push_str("eq"),
-            '!' => out.push_str("_bang"),
-            '?' => out.push_str("_q"),
-            '<' => out.push_str("lt"),
-            '>' => out.push_str("gt"),
-            _ => out.push_str(&format!("u{:x}", ch as u32)),
-        }
+    let needs_prefix = name.is_empty() || name.as_bytes()[0].is_ascii_digit();
+    let mut out = String::with_capacity(name.len() + usize::from(needs_prefix));
+    if needs_prefix {
+        out.push('_');
     }
-    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
-        out.insert(0, '_');
+    for ch in name.chars() {
+        let (enc, len) = sanitize_wat_char(ch);
+        for &b in &enc[..len] {
+            out.push(b as char);
+        }
     }
     out
 }
@@ -482,5 +527,165 @@ mod tests {
                 "invalid WAT char in mangled `{mangled}`"
             );
         }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    const ALL_PRIM_MASK: u16 = BIT_I32
+        | BIT_I64
+        | BIT_F32
+        | BIT_F64
+        | BIT_BOOL
+        | BIT_CHAR
+        | BIT_UNIT
+        | BIT_STR
+        | BIT_BYTES
+        | BIT_BYTES_BUILDER;
+
+    fn any_prim() -> PrimType {
+        match kani::any::<u8>() {
+            0 => PrimType::I32,
+            1 => PrimType::I64,
+            2 => PrimType::F32,
+            3 => PrimType::F64,
+            4 => PrimType::Bool,
+            5 => PrimType::Char,
+            6 => PrimType::Unit,
+            7 => PrimType::Str,
+            8 => PrimType::Bytes,
+            9 => PrimType::BytesBuilder,
+            _ => {
+                kani::assume(false);
+                unreachable!()
+            }
+        }
+    }
+
+    fn any_valid_constraint() -> Constraint {
+        if kani::any::<bool>() {
+            Constraint::Any
+        } else {
+            let mask: u16 = kani::any();
+            kani::assume(mask != 0 && (mask & !ALL_PRIM_MASK) == 0);
+            Constraint::Prims(mask)
+        }
+    }
+
+    #[kani::proof]
+    fn verify_constraint_intersect_lattice() {
+        let a = any_valid_constraint();
+        let b = any_valid_constraint();
+        let c = any_valid_constraint();
+
+        // Commutativity
+        assert_eq!(a.intersect(b), b.intersect(a));
+
+        // Idempotence
+        assert_eq!(a.intersect(a), Some(a));
+
+        // Identity with Any
+        assert_eq!(Constraint::Any.intersect(a), Some(a));
+        assert_eq!(a.intersect(Constraint::Any), Some(a));
+
+        // Associativity
+        let lhs = a.intersect(b).and_then(|ab| ab.intersect(c));
+        let rhs = b.intersect(c).and_then(|bc| a.intersect(bc));
+        assert_eq!(lhs, rhs);
+    }
+
+    #[kani::proof]
+    fn verify_constraint_intersect_soundness() {
+        let a = any_valid_constraint();
+        let b = any_valid_constraint();
+        let p = any_prim();
+
+        match a.intersect(b) {
+            Some(c) => {
+                kani::cover!(true, "non-empty constraint intersection");
+                assert_eq!(c.allows_prim(p), a.allows_prim(p) && b.allows_prim(p));
+            }
+            None => {
+                kani::cover!(true, "disjoint constraint intersection");
+                assert!(!(a.allows_prim(p) && b.allows_prim(p)));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn verify_constraint_default_prim_sound() {
+        let c = any_valid_constraint();
+        if let Some(p) = c.default_prim() {
+            kani::cover!(true, "constraint has default prim");
+            assert!(c.allows_prim(p));
+        } else {
+            kani::cover!(true, "constraint has no default prim");
+        }
+
+        // Singleton masks always default to their sole primitive
+        let p = any_prim();
+        assert_eq!(Constraint::Prims(prim_bit(p)).default_prim(), Some(p));
+
+        // Named numeric defaulting rules
+        assert_eq!(Constraint::INT.default_prim(), Some(PrimType::I64));
+        assert_eq!(Constraint::NUM.default_prim(), Some(PrimType::I64));
+        assert_eq!(Constraint::FLOAT.default_prim(), Some(PrimType::F64));
+        assert_eq!(Constraint::Any.default_prim(), None);
+    }
+
+    #[kani::proof]
+    fn verify_constraint_hierarchy() {
+        let p = any_prim();
+
+        if Constraint::INT.allows_prim(p) {
+            assert!(Constraint::NUM.allows_prim(p));
+            assert!(Constraint::HASH.allows_prim(p));
+        }
+        if Constraint::FLOAT.allows_prim(p) {
+            assert!(Constraint::NUM.allows_prim(p));
+            assert!(!Constraint::HASH.allows_prim(p));
+        }
+        if Constraint::NUM.allows_prim(p) {
+            assert!(Constraint::ORD.allows_prim(p));
+        }
+        if Constraint::ORD.allows_prim(p) {
+            assert!(Constraint::EQ.allows_prim(p));
+        }
+        if Constraint::HASH.allows_prim(p) {
+            assert!(Constraint::EQ.allows_prim(p));
+        }
+        assert!(Constraint::Any.allows_prim(p));
+
+        assert!(!Constraint::EQ.allows_prim(PrimType::BytesBuilder));
+        assert!(!Constraint::ORD.allows_prim(PrimType::BytesBuilder));
+        assert!(!Constraint::HASH.allows_prim(PrimType::BytesBuilder));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_sanitize_wat_char_exhaustive() {
+        let ch: char = kani::any();
+        let (enc, len) = sanitize_wat_char(ch);
+
+        assert!((1..=7).contains(&len));
+        // Only ASCII digits produce a leading digit, justifying the leading-digit prefix check.
+        assert_eq!(enc[0].is_ascii_digit(), ch.is_ascii_digit());
+
+        let mut i = 0;
+        while i < len {
+            let b = enc[i];
+            assert!(b.is_ascii_alphanumeric() || b == b'_');
+            // Character-level idempotence implies full string idempotence for `sanitize_wat_ident`.
+            let (re_enc, re_len) = sanitize_wat_char(b as char);
+            assert_eq!(re_len, 1);
+            assert_eq!(re_enc[0], b);
+            i += 1;
+        }
+
+        kani::cover!(ch.is_ascii_digit(), "ASCII digit");
+        kani::cover!(ch == '!', "named punctuation escape");
+        kani::cover!(ch as u32 > 0xFFFF, "supplementary plane Unicode scalar");
     }
 }
