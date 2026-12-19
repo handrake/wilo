@@ -1,5 +1,5 @@
 use crate::ast::PrimType;
-use crate::types::{Constraint, Type};
+use crate::types::{Constraint, FuncQuals, Qualifier, Type};
 
 use super::TypeChecker;
 
@@ -60,11 +60,19 @@ pub enum Builtin {
     BytesBuilderPushI64Le,
     BytesBuilderPushI64Be,
     BytesBuilderFreeze,
+    BytesMakeUniq,
+    BytesCloneUniq,
+    BytesSetInPlace,
+    BytesSwapInPlace,
     ArrayMake,
+    ArrayMakeUniq,
+    ArrayCloneUniq,
     ArrayInit,
     ArrayLen,
     ArrayGet,
     ArraySet,
+    ArraySetInPlace,
+    ArraySwapInPlace,
     ArraySlice,
     ArrayConcat,
     ArrayPush,
@@ -166,11 +174,19 @@ impl Builtin {
             "bytes-builder-push-i64-le" => Some(Builtin::BytesBuilderPushI64Le),
             "bytes-builder-push-i64-be" => Some(Builtin::BytesBuilderPushI64Be),
             "bytes-builder-freeze" => Some(Builtin::BytesBuilderFreeze),
+            "bytes-make-uniq" => Some(Builtin::BytesMakeUniq),
+            "bytes-clone-uniq" => Some(Builtin::BytesCloneUniq),
+            "bytes-set!" => Some(Builtin::BytesSetInPlace),
+            "bytes-swap!" => Some(Builtin::BytesSwapInPlace),
             "array-make" => Some(Builtin::ArrayMake),
+            "array-make-uniq" => Some(Builtin::ArrayMakeUniq),
+            "array-clone-uniq" => Some(Builtin::ArrayCloneUniq),
             "array-init" => Some(Builtin::ArrayInit),
             "array-len" => Some(Builtin::ArrayLen),
             "array-get" => Some(Builtin::ArrayGet),
             "array-set" => Some(Builtin::ArraySet),
+            "array-set!" => Some(Builtin::ArraySetInPlace),
+            "array-swap!" => Some(Builtin::ArraySwapInPlace),
             "array-slice" => Some(Builtin::ArraySlice),
             "array-concat" => Some(Builtin::ArrayConcat),
             "array-push" => Some(Builtin::ArrayPush),
@@ -271,11 +287,19 @@ impl Builtin {
             Builtin::BytesBuilderPushI64Le => "bytes-builder-push-i64-le",
             Builtin::BytesBuilderPushI64Be => "bytes-builder-push-i64-be",
             Builtin::BytesBuilderFreeze => "bytes-builder-freeze",
+            Builtin::BytesMakeUniq => "bytes-make-uniq",
+            Builtin::BytesCloneUniq => "bytes-clone-uniq",
+            Builtin::BytesSetInPlace => "bytes-set!",
+            Builtin::BytesSwapInPlace => "bytes-swap!",
             Builtin::ArrayMake => "array-make",
+            Builtin::ArrayMakeUniq => "array-make-uniq",
+            Builtin::ArrayCloneUniq => "array-clone-uniq",
             Builtin::ArrayInit => "array-init",
             Builtin::ArrayLen => "array-len",
             Builtin::ArrayGet => "array-get",
             Builtin::ArraySet => "array-set",
+            Builtin::ArraySetInPlace => "array-set!",
+            Builtin::ArraySwapInPlace => "array-swap!",
             Builtin::ArraySlice => "array-slice",
             Builtin::ArrayConcat => "array-concat",
             Builtin::ArrayPush => "array-push",
@@ -316,6 +340,152 @@ impl Builtin {
             Builtin::Clz => "clz",
             Builtin::Ctz => "ctz",
             Builtin::Popcnt => "popcnt",
+        }
+    }
+
+    pub fn func_quals(self) -> FuncQuals {
+        use Qualifier::{Read, Shared, Uniq};
+        match self {
+            // Unique producers / in-place mutators
+            Builtin::ArrayMakeUniq | Builtin::BytesMakeUniq => FuncQuals {
+                params: vec![Shared, Shared],
+                ret: Uniq,
+            },
+            Builtin::ArrayCloneUniq | Builtin::BytesCloneUniq => FuncQuals {
+                params: vec![Read],
+                ret: Uniq,
+            },
+            Builtin::ArraySetInPlace
+            | Builtin::ArraySwapInPlace
+            | Builtin::BytesSetInPlace
+            | Builtin::BytesSwapInPlace => FuncQuals {
+                params: vec![Uniq, Shared, Shared],
+                ret: Uniq,
+            },
+
+            // Read-only array & bytes operations (borrow without consuming `uniq`)
+            Builtin::ArrayLen
+            | Builtin::BytesLen
+            | Builtin::BytesValidUtf8
+            | Builtin::BytesToStr
+            | Builtin::Hash => FuncQuals {
+                params: vec![Read],
+                ret: Shared,
+            },
+            Builtin::ArrayGet
+            | Builtin::ArrayPush
+            | Builtin::ArrayRemove
+            | Builtin::BytesGet
+            | Builtin::BytesGetI32Le
+            | Builtin::BytesGetI32Be
+            | Builtin::BytesGetI64Le
+            | Builtin::BytesGetI64Be => FuncQuals {
+                params: vec![Read, Shared],
+                ret: Shared,
+            },
+            Builtin::ArraySet
+            | Builtin::ArraySlice
+            | Builtin::ArrayInsert
+            | Builtin::BytesSlice => FuncQuals {
+                params: vec![Read, Shared, Shared],
+                ret: Shared,
+            },
+            Builtin::ArrayConcat
+            | Builtin::BytesConcat
+            | Builtin::Eq
+            | Builtin::Ne
+            | Builtin::Lt
+            | Builtin::Le
+            | Builtin::Gt
+            | Builtin::Ge => FuncQuals {
+                params: vec![Read, Read],
+                ret: Shared,
+            },
+            Builtin::BytesBuilderPushBytes => FuncQuals {
+                params: vec![Shared, Read],
+                ret: Shared,
+            },
+
+            // 0-arg built-ins
+            Builtin::ClockNs
+            | Builtin::Unreachable
+            | Builtin::BytesEmpty
+            | Builtin::BytesBuilderNew => FuncQuals::all_shared(0),
+
+            // 1-arg built-ins
+            Builtin::Neg
+            | Builtin::Not
+            | Builtin::PrintChar
+            | Builtin::PrintI64
+            | Builtin::Assert
+            | Builtin::StrLen
+            | Builtin::PrintStr
+            | Builtin::Println
+            | Builtin::BytesFromStr
+            | Builtin::BytesBuilderWithCapacity
+            | Builtin::BytesBuilderZeroed
+            | Builtin::BytesBuilderLen
+            | Builtin::BytesBuilderFreeze
+            | Builtin::I32ToI64
+            | Builtin::I32ToI64U
+            | Builtin::I64ToI32
+            | Builtin::I32ToF32
+            | Builtin::I32ToF64
+            | Builtin::I64ToF32
+            | Builtin::I64ToF64
+            | Builtin::F32ToF64
+            | Builtin::F64ToF32
+            | Builtin::F32ToI32
+            | Builtin::F32ToI64
+            | Builtin::F64ToI32
+            | Builtin::F64ToI64
+            | Builtin::CharToI32
+            | Builtin::I32ToChar
+            | Builtin::Sqrt
+            | Builtin::Floor
+            | Builtin::Ceil
+            | Builtin::Trunc
+            | Builtin::Nearest
+            | Builtin::Abs
+            | Builtin::BitNot
+            | Builtin::Clz
+            | Builtin::Ctz
+            | Builtin::Popcnt => FuncQuals::all_shared(1),
+
+            // 2-arg built-ins
+            Builtin::Add
+            | Builtin::Sub
+            | Builtin::Mul
+            | Builtin::Div
+            | Builtin::Rem
+            | Builtin::StrByteAt
+            | Builtin::StrConcat
+            | Builtin::BytesBuilderGet
+            | Builtin::BytesBuilderPush
+            | Builtin::BytesBuilderPushI32Le
+            | Builtin::BytesBuilderPushI32Be
+            | Builtin::BytesBuilderPushI64Le
+            | Builtin::BytesBuilderPushI64Be
+            | Builtin::ArrayMake
+            | Builtin::ArrayInit
+            | Builtin::Min
+            | Builtin::Max
+            | Builtin::BitAnd
+            | Builtin::BitOr
+            | Builtin::BitXor
+            | Builtin::Shl
+            | Builtin::ShrU
+            | Builtin::ShrS
+            | Builtin::Rotl
+            | Builtin::Rotr => FuncQuals::all_shared(2),
+
+            // 3-arg built-ins
+            Builtin::StrSlice
+            | Builtin::BytesBuilderSet
+            | Builtin::BytesBuilderSetI32Le
+            | Builtin::BytesBuilderSetI32Be
+            | Builtin::BytesBuilderSetI64Le
+            | Builtin::BytesBuilderSetI64Be => FuncQuals::all_shared(3),
         }
     }
 }
@@ -590,10 +760,52 @@ impl TypeChecker {
                 ),
                 vec![],
             ),
-            Builtin::ArrayMake => {
+            Builtin::BytesMakeUniq => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::I64), Type::Prim(PrimType::I32)],
+                    Box::new(Type::Prim(PrimType::Bytes)),
+                ),
+                vec![],
+            ),
+            Builtin::BytesCloneUniq => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::Bytes)],
+                    Box::new(Type::Prim(PrimType::Bytes)),
+                ),
+                vec![],
+            ),
+            Builtin::BytesSetInPlace => (
+                Type::Func(
+                    vec![
+                        Type::Prim(PrimType::Bytes),
+                        Type::Prim(PrimType::I64),
+                        Type::Prim(PrimType::I32),
+                    ],
+                    Box::new(Type::Prim(PrimType::Bytes)),
+                ),
+                vec![],
+            ),
+            Builtin::BytesSwapInPlace => (
+                Type::Func(
+                    vec![
+                        Type::Prim(PrimType::Bytes),
+                        Type::Prim(PrimType::I64),
+                        Type::Prim(PrimType::I64),
+                    ],
+                    Box::new(Type::Prim(PrimType::Bytes)),
+                ),
+                vec![],
+            ),
+            Builtin::ArrayMake | Builtin::ArrayMakeUniq => {
                 let a = self.fresh_ty(Constraint::Any);
                 let arr_a = Type::Array(Box::new(a.clone()));
                 let ty = Type::Func(vec![Type::Prim(PrimType::I64), a.clone()], Box::new(arr_a));
+                (ty, vec![a])
+            }
+            Builtin::ArrayCloneUniq => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(vec![arr_a.clone()], Box::new(arr_a));
                 (ty, vec![a])
             }
             Builtin::ArrayInit => {
@@ -615,11 +827,24 @@ impl TypeChecker {
                 let ty = Type::Func(vec![arr_a, Type::Prim(PrimType::I64)], Box::new(a.clone()));
                 (ty, vec![a])
             }
-            Builtin::ArraySet => {
+            Builtin::ArraySet | Builtin::ArraySetInPlace => {
                 let a = self.fresh_ty(Constraint::Any);
                 let arr_a = Type::Array(Box::new(a.clone()));
                 let ty = Type::Func(
                     vec![arr_a.clone(), Type::Prim(PrimType::I64), a.clone()],
+                    Box::new(arr_a),
+                );
+                (ty, vec![a])
+            }
+            Builtin::ArraySwapInPlace => {
+                let a = self.fresh_ty(Constraint::Any);
+                let arr_a = Type::Array(Box::new(a.clone()));
+                let ty = Type::Func(
+                    vec![
+                        arr_a.clone(),
+                        Type::Prim(PrimType::I64),
+                        Type::Prim(PrimType::I64),
+                    ],
                     Box::new(arr_a),
                 );
                 (ty, vec![a])

@@ -365,7 +365,7 @@ impl<'a> Lowerer<'a> {
                     wasm_ty,
                 })
             }
-            TypedExprKind::Let { bindings, body } => {
+            TypedExprKind::Let { bindings, body, .. } => {
                 let mut inner_scope = scope.enter();
                 let mut lowered_bindings = Vec::with_capacity(bindings.len());
                 for (bname, bty, binit) in bindings {
@@ -399,6 +399,7 @@ impl<'a> Lowerer<'a> {
                 params,
                 ret_ty,
                 body,
+                ..
             } => self.lower_lambda(params, ret_ty, body, expr.span, subst, scope, wasm_ty),
             TypedExprKind::If {
                 cond,
@@ -427,6 +428,7 @@ impl<'a> Lowerer<'a> {
                     wasm_ty,
                 })
             }
+            TypedExprKind::Qualify { expr: inner, .. } => self.lower_expr(inner, subst, scope, ctx),
             TypedExprKind::Call { callee, args } => match &callee.kind {
                 TypedExprKind::DefnRef { name, type_args } => {
                     let concrete_args = self.concretize_vec(type_args, subst, callee.span)?;
@@ -687,9 +689,13 @@ impl<'a> Lowerer<'a> {
                 })
             }
             Builtin::ArrayMake
+            | Builtin::ArrayMakeUniq
+            | Builtin::ArrayCloneUniq
             | Builtin::ArrayInit
             | Builtin::ArrayGet
             | Builtin::ArraySet
+            | Builtin::ArraySetInPlace
+            | Builtin::ArraySwapInPlace
             | Builtin::ArraySlice
             | Builtin::ArrayConcat
             | Builtin::ArrayPush
@@ -698,13 +704,16 @@ impl<'a> Lowerer<'a> {
                 let elem_cty = &concrete_args[0];
                 let target = self.intern_array_target(elem_cty)?;
                 let helper = match builtin {
-                    Builtin::ArrayMake => ArrayHelper::Make(target),
+                    Builtin::ArrayMake | Builtin::ArrayMakeUniq => ArrayHelper::Make(target),
+                    Builtin::ArrayCloneUniq => ArrayHelper::Clone(target),
                     Builtin::ArrayInit => {
                         let sig_id = self.intern_closure_sig(&[ConcreteType::I64], elem_cty)?;
                         ArrayHelper::Init(target, sig_id)
                     }
                     Builtin::ArrayGet => ArrayHelper::Get(target),
                     Builtin::ArraySet => ArrayHelper::Set(target),
+                    Builtin::ArraySetInPlace => ArrayHelper::SetInPlace(target),
+                    Builtin::ArraySwapInPlace => ArrayHelper::SwapInPlace(target),
                     Builtin::ArraySlice => ArrayHelper::Slice(target),
                     Builtin::ArrayConcat => ArrayHelper::Concat(target),
                     Builtin::ArrayPush => ArrayHelper::Push(target),
@@ -748,6 +757,10 @@ impl<'a> Lowerer<'a> {
                         | Builtin::BytesFromStr
                         | Builtin::BytesValidUtf8
                         | Builtin::BytesToStr
+                        | Builtin::BytesMakeUniq
+                        | Builtin::BytesCloneUniq
+                        | Builtin::BytesSetInPlace
+                        | Builtin::BytesSwapInPlace
                 ) || operand_ty == ConcreteType::Bytes
                 {
                     self.uses_bytes = true;
