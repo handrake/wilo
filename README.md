@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Functional Storage & LSM Roadmap — Phase 1: Binary Views, Encoding, Checksums, Compression & Builders (RFC-54 – RFC-59)
+- [RFC-54: Zero-Copy Byte Views (`BytesView`), Cursor Decoding, and Range Comparison (`std/bytes_view.wilo`)](docs/rfcs/rfc-54.md) — Draft
+- [RFC-55: Varint, Fixed-Width Framing, and Order-Preserving Composite Key Encoding (`std/encoding.wilo`)](docs/rfcs/rfc-55.md) — Draft
+- [RFC-56: Pure Checksums and Non-Cryptographic Hashing (`std/checksum.wilo`: CRC32C, XXH64, SipHash-2-4)](docs/rfcs/rfc-56.md) — Draft
+- [RFC-57: Pure Functional Block Compression (`std/compress.wilo`: LZ4 Block and Snappy)](docs/rfcs/rfc-57.md) — Draft
+- [RFC-58: Freeze-on-Exit Typed Array Builder (`array-builder`) and Persistent BitSet (`std/bitset.wilo`)](docs/rfcs/rfc-58.md) — Draft
+- [RFC-59: Pure Pull-Based Lazy Streams and Seekable Ordered Cursors (`std/stream.wilo`)](docs/rfcs/rfc-59.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
