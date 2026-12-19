@@ -750,7 +750,9 @@ impl Expander {
                             // Pass 1: rename all template-introduced letrec binders
                             let mut i = 0;
                             while i < bind_items.len() {
-                                if matches!(bind_items[i].kind, SExprKind::Caret(_)) {
+                                while i < bind_items.len()
+                                    && matches!(bind_items[i].kind, SExprKind::Caret(_))
+                                {
                                     i += 1;
                                 }
                                 if let Some(b) = bind_items.get_mut(i) {
@@ -761,7 +763,9 @@ impl Expander {
                             // Pass 2: rewrite all RHS lambdas with all binders in scope
                             let mut i = 0;
                             while i < bind_items.len() {
-                                if matches!(bind_items[i].kind, SExprKind::Caret(_)) {
+                                while i < bind_items.len()
+                                    && matches!(bind_items[i].kind, SExprKind::Caret(_))
+                                {
                                     i += 1;
                                 }
                                 if i + 1 < bind_items.len() {
@@ -793,16 +797,25 @@ impl Expander {
                     Some("defn") => {
                         // Top-level defn name is never hygienically renamed; only params/body.
                         let mut inner = renames.enter();
-                        if let Some(param_sexpr) = items.get_mut(2)
+                        let mut name_idx = 1;
+                        while items
+                            .get(name_idx)
+                            .is_some_and(|s| matches!(s.kind, SExprKind::Caret(_)))
+                        {
+                            name_idx += 1;
+                        }
+                        let params_idx = name_idx + 1;
+                        if let Some(param_sexpr) = items.get_mut(params_idx)
                             && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
                         {
                             self.rename_param_vector(param_items, mark, &mut inner);
                         }
-                        let body_start = if items.get(3).and_then(SExpr::as_ident) == Some("->") {
-                            5
-                        } else {
-                            3
-                        };
+                        let body_start =
+                            if items.get(params_idx + 1).and_then(SExpr::as_ident) == Some("->") {
+                                params_idx + 3
+                            } else {
+                                params_idx + 1
+                            };
                         for e in items.get_mut(body_start..).unwrap_or(&mut []) {
                             self.apply_hygiene(e, mark, &mut inner);
                         }

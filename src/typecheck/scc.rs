@@ -24,7 +24,7 @@ pub(super) fn compute_sccs(
 
 /// Tarjan's SCC algorithm over a named directed graph, returning SCCs in
 /// reverse topological order (callees before callers).
-pub(super) fn tarjan_sccs(
+pub(crate) fn tarjan_sccs(
     order: &[String],
     deps: &HashMap<String, Vec<String>>,
 ) -> Vec<Vec<String>> {

@@ -424,6 +424,7 @@ impl TypeChecker {
                     name.clone(),
                     TypedDefn {
                         name: name.clone(),
+                        effect: defn.effect,
                         scheme: scc_schemes[name].clone(),
                         params: resolved_params,
                         ret_ty: resolved_ret,
@@ -946,6 +947,7 @@ impl TypeChecker {
                     self.unify(&expected_fn_ty, &inferred_fn_ty, b.span)?;
                     typed_bindings.push(TypedLetRecBinding {
                         name: b.name.clone(),
+                        effect: b.effect,
                         fn_ty: expected_fn_ty,
                         params: typed_params,
                         ret_ty: final_ret,

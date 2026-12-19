@@ -1,6 +1,6 @@
 use crate::ast::{
-    AdtDef, Defn, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType,
-    Program, RecordDef, RecordField, TypeExpr, VariantDef,
+    AdtDef, Defn, EffectAnnotation, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param,
+    Pattern, PrimType, Program, RecordDef, RecordField, TypeExpr, VariantDef,
 };
 use crate::lexer::Token;
 use crate::macro_expand;
@@ -120,6 +120,30 @@ impl Parser {
     }
 
     fn parse_defn_rest(&mut self, open: Span) -> Result<Defn, CompileError> {
+        let mut effect: Option<EffectAnnotation> = None;
+        while matches!(self.peek_kind(), Some(Token::Caret)) {
+            let caret_span = self.next().unwrap().span;
+            let (tag, tag_span) = self.expect_ident("`pure` or `total` effect annotation")?;
+            let ann = match tag.as_str() {
+                "pure" => EffectAnnotation::Pure,
+                "total" => EffectAnnotation::Total,
+                _ => {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("unknown `defn` modifier `^{tag}`; expected `^pure` or `^total`"),
+                        caret_span.merge(tag_span),
+                    ));
+                }
+            };
+            if effect.is_some() {
+                return Err(CompileError::new(
+                    "parse",
+                    "duplicate effect annotation on `defn` (`^total` already implies `^pure`)",
+                    caret_span.merge(tag_span),
+                ));
+            }
+            effect = Some(ann);
+        }
         let (name, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
         let ret_ty = self.parse_optional_ret_ty()?;
@@ -137,6 +161,7 @@ impl Parser {
         let close = self.expect_token(Token::RParen, "`)` to close `defn`")?;
         Ok(Defn {
             name,
+            effect,
             params,
             ret_ty,
             body,
@@ -710,13 +735,43 @@ impl Parser {
         self.expect_token(Token::LBracket, "`[` for `letrec` bindings")?;
         let mut bindings = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
-            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+            let mut effect: Option<EffectAnnotation> = None;
+            let mut ty: Option<TypeExpr> = None;
+            let mut start_span: Option<Span> = None;
+            while matches!(self.peek_kind(), Some(Token::Caret)) {
                 let caret = self.next().unwrap().span;
-                let t = self.parse_type_expr()?;
-                (Some(t), Some(caret))
-            } else {
-                (None, None)
-            };
+                if start_span.is_none() {
+                    start_span = Some(caret);
+                }
+                match self.peek_kind() {
+                    Some(Token::Ident(s)) if s == "pure" || s == "total" => {
+                        let (tag, tag_span) = self.expect_ident("effect annotation")?;
+                        let ann = if tag == "pure" {
+                            EffectAnnotation::Pure
+                        } else {
+                            EffectAnnotation::Total
+                        };
+                        if effect.is_some() {
+                            return Err(CompileError::new(
+                                "parse",
+                                "duplicate effect annotation on `letrec` binding (`^total` already implies `^pure`)",
+                                caret.merge(tag_span),
+                            ));
+                        }
+                        effect = Some(ann);
+                    }
+                    _ => {
+                        if ty.is_some() {
+                            return Err(CompileError::new(
+                                "parse",
+                                "duplicate type annotation on `letrec` binding",
+                                caret,
+                            ));
+                        }
+                        ty = Some(self.parse_type_expr()?);
+                    }
+                }
+            }
             let (name, name_span) = self.expect_ident("binding name in `letrec`")?;
             let value = self.parse_expr()?;
             let fn_span = value.span;
@@ -734,9 +789,10 @@ impl Parser {
                     fn_span,
                 ));
             };
-            let span = ty_start.unwrap_or(name_span).merge(fn_span);
+            let span = start_span.unwrap_or(name_span).merge(fn_span);
             bindings.push(LetRecBinding {
                 name,
+                effect,
                 ty,
                 params,
                 ret_ty,

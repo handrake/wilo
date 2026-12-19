@@ -1,13 +1,13 @@
 mod builtin;
 mod infer;
 mod pattern;
-mod scc;
+pub(crate) mod scc;
 
 pub use builtin::Builtin;
 
 use std::collections::HashMap;
 
-use crate::ast::{Program, TypeExpr};
+use crate::ast::{EffectAnnotation, Program, TypeExpr};
 use crate::span::{CompileError, Span};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
@@ -46,6 +46,7 @@ pub struct TypedProgram {
 #[derive(Debug, Clone)]
 pub struct TypedDefn {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
@@ -94,6 +95,7 @@ pub struct TypedMatchArm {
 #[derive(Debug, Clone)]
 pub struct TypedLetRecBinding {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub fn_ty: Type,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,

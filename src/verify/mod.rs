@@ -1,9 +1,11 @@
+pub mod effects;
 pub mod erase;
 
 use std::collections::HashSet;
 use std::fmt::{self, Write};
 use std::path::PathBuf;
 
+use crate::ast::EffectAnnotation;
 use crate::span::{CompileError, Span};
 use crate::typecheck::{Builtin, TypedExpr, TypedExprKind, TypedProgram};
 
@@ -328,6 +330,7 @@ pub fn prepare_for_lowering(
     program: &mut TypedProgram,
     mode: VerifyMode,
 ) -> Result<(), CompileError> {
+    let _summary = effects::check_effects(program)?;
     match mode {
         VerifyMode::Erased | VerifyMode::CheckContracts { .. } | VerifyMode::Verify => {
             erase::erase_program(program);
@@ -341,6 +344,7 @@ pub fn verify_program(
     program: &TypedProgram,
     options: &VerifyOptions,
 ) -> Result<VerifyReport, CompileError> {
+    let summary = effects::check_effects(program)?;
     let filter: Option<HashSet<&str>> = if options.functions.is_empty() {
         None
     } else {
@@ -364,6 +368,17 @@ pub fn verify_program(
             }
         }
         let defn = &program.defns[fn_name];
+        if defn.effect == Some(EffectAnnotation::Total) && summary.recursive_defns.contains(fn_name)
+        {
+            obligations.push(ObligationResult {
+                function: fn_name.clone(),
+                kind: ObligationKind::Termination,
+                label: "recursive `^total` function requires termination proof".to_string(),
+                span: defn.span,
+                status: phase1_obligation_status(options.solver),
+                elapsed_ms: 0,
+            });
+        }
         for expr in &defn.body {
             collect_expr_obligations(fn_name, expr, options.solver, &mut obligations);
         }

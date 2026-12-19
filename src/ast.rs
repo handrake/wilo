@@ -67,9 +67,16 @@ pub struct LetBinding {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectAnnotation {
+    Pure,
+    Total,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LetRecBinding {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub ty: Option<TypeExpr>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
@@ -111,6 +118,7 @@ pub struct AdtDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Defn {
     pub name: String,
+    pub effect: Option<EffectAnnotation>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
     pub body: Vec<Spanned<Expr>>,
