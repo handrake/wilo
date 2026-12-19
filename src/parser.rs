@@ -360,6 +360,48 @@ impl Parser {
                         }
                         Ok(TypeExpr::Array(Box::new(args.pop().unwrap())))
                     }
+                    "uniq" => {
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                            args.push(self.parse_type_expr()?);
+                        }
+                        let close = self.expect_token(Token::RParen, "`)` in `uniq` type")?;
+                        if args.len() != 1 {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "`uniq` qualifier expects exactly 1 type, found {}",
+                                    args.len()
+                                ),
+                                open.merge(close),
+                            ));
+                        }
+                        Ok(TypeExpr::Uniq(
+                            Box::new(args.pop().unwrap()),
+                            open.merge(close),
+                        ))
+                    }
+                    "read" => {
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                            args.push(self.parse_type_expr()?);
+                        }
+                        let close = self.expect_token(Token::RParen, "`)` in `read` type")?;
+                        if args.len() != 1 {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "`read` qualifier expects exactly 1 type, found {}",
+                                    args.len()
+                                ),
+                                open.merge(close),
+                            ));
+                        }
+                        Ok(TypeExpr::Read(
+                            Box::new(args.pop().unwrap()),
+                            open.merge(close),
+                        ))
+                    }
                     _ => {
                         let mut args = Vec::new();
                         while !matches!(self.peek_kind(), Some(Token::RParen) | None) {

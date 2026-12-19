@@ -5,6 +5,67 @@ use crate::ast::PrimType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeVarId(pub usize);
 
+/// RFC-10 uniqueness qualifier on array/bytes values and parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Qualifier {
+    #[default]
+    Shared,
+    Uniq,
+    Read,
+}
+
+impl fmt::Display for Qualifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Qualifier::Shared => write!(f, "shared"),
+            Qualifier::Uniq => write!(f, "uniq"),
+            Qualifier::Read => write!(f, "read"),
+        }
+    }
+}
+
+/// Qualifier signature for a function (`defn`, `letrec`, `fn`, or `Builtin`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FuncQuals {
+    pub params: Vec<Qualifier>,
+    pub ret: Qualifier,
+}
+
+impl FuncQuals {
+    pub fn all_shared(arity: usize) -> Self {
+        Self {
+            params: vec![Qualifier::Shared; arity],
+            ret: Qualifier::Shared,
+        }
+    }
+
+    /// Returns `true` if a function with qualifiers `self` can be safely used
+    /// wherever a function with expected qualifiers `expected` is required.
+    ///
+    /// Subtyping lattice: `Uniq <: Shared <: Read` (contravariant in parameters,
+    /// covariant in return).
+    pub fn is_compatible_with(&self, expected: &FuncQuals) -> bool {
+        if self.params.len() != expected.params.len() {
+            return false;
+        }
+        let params_ok =
+            self.params
+                .iter()
+                .zip(expected.params.iter())
+                .all(|(&actual_p, &expected_p)| match actual_p {
+                    Qualifier::Read => true,
+                    Qualifier::Shared => expected_p != Qualifier::Read,
+                    Qualifier::Uniq => expected_p == Qualifier::Uniq,
+                });
+        let ret_ok = match expected.ret {
+            Qualifier::Shared => self.ret != Qualifier::Read,
+            Qualifier::Uniq => self.ret == Qualifier::Uniq,
+            Qualifier::Read => false,
+        };
+        params_ok && ret_ok
+    }
+}
+
 const BIT_I32: u16 = 1 << 0;
 const BIT_I64: u16 = 1 << 1;
 const BIT_F32: u16 = 1 << 2;

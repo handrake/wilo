@@ -1,6 +1,6 @@
 # RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-18
 - **Depends on:** RFC-2 (`docs/rfcs/rfc-2.md`), RFC-3 (`docs/rfcs/rfc-3.md`), RFC-8 (`docs/rfcs/rfc-8.md`)
 - **Target:** Optional, benchmark-gated post-HM uniqueness checker (`src/typecheck/uniqueness.rs`) enabling zero-copy in-place updates on `(array T)` and `bytes` without lifetimes, a Rust-style borrow checker, or breaking Wilo's pure-immutability guarantees

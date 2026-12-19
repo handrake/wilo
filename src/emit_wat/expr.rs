@@ -653,6 +653,10 @@ impl<'a> WatEmitter<'a> {
             | Builtin::BytesFromStr
             | Builtin::BytesValidUtf8
             | Builtin::BytesToStr
+            | Builtin::BytesMakeUniq
+            | Builtin::BytesCloneUniq
+            | Builtin::BytesSetInPlace
+            | Builtin::BytesSwapInPlace
             | Builtin::BytesBuilderNew
             | Builtin::BytesBuilderWithCapacity
             | Builtin::BytesBuilderZeroed
@@ -684,6 +688,10 @@ impl<'a> WatEmitter<'a> {
                     Builtin::BytesFromStr => "$bytes_from_str",
                     Builtin::BytesValidUtf8 => "$bytes_valid_utf8",
                     Builtin::BytesToStr => "$bytes_to_str",
+                    Builtin::BytesMakeUniq => "$bytes_make",
+                    Builtin::BytesCloneUniq => "$bytes_clone",
+                    Builtin::BytesSetInPlace => "$bytes_set_mut",
+                    Builtin::BytesSwapInPlace => "$bytes_swap_mut",
                     Builtin::BytesBuilderNew => "$bytes_builder_new",
                     Builtin::BytesBuilderWithCapacity => "$bytes_builder_with_capacity",
                     Builtin::BytesBuilderZeroed => "$bytes_builder_zeroed",
