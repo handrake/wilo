@@ -246,22 +246,24 @@ impl TypeChecker {
                         _ => {}
                     }
                 }
-                if has_true && has_false {
-                    for val in [true, false] {
-                        let spec = specialize_bool(matrix, val);
-                        if let Some(mut w) = self.find_missing_pattern(rest_tys, &spec) {
-                            w.insert(0, val.to_string());
-                            return Some(w);
+                match classify_bool_column(has_true, has_false) {
+                    BoolColDecision::SplitBoth => {
+                        for val in [true, false] {
+                            let spec = specialize_bool(matrix, val);
+                            if let Some(mut w) = self.find_missing_pattern(rest_tys, &spec) {
+                                w.insert(0, val.to_string());
+                                return Some(w);
+                            }
                         }
+                        None
                     }
-                    None
-                } else {
-                    let def = default_matrix(matrix);
-                    self.find_missing_pattern(rest_tys, &def).map(|mut w| {
-                        let missing = if !has_true { "true" } else { "false" };
-                        w.insert(0, missing.to_string());
-                        w
-                    })
+                    BoolColDecision::DefaultMissing(missing_val) => {
+                        let def = default_matrix(matrix);
+                        self.find_missing_pattern(rest_tys, &def).map(|mut w| {
+                            w.insert(0, missing_val.to_string());
+                            w
+                        })
+                    }
                 }
             }
             Type::Tuple(elem_tys) => {
@@ -371,6 +373,37 @@ impl TypeChecker {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoolColDecision {
+    SplitBoth,
+    DefaultMissing(bool),
+}
+
+/// Maranget column-0 decision for a `Bool` scrutinee column.
+fn classify_bool_column(has_true: bool, has_false: bool) -> BoolColDecision {
+    if has_true && has_false {
+        BoolColDecision::SplitBoth
+    } else {
+        BoolColDecision::DefaultMissing(!has_true)
+    }
+}
+
+/// Pure row-inclusion predicate shared by `specialize_bool` and Kani proofs.
+fn bool_row_kept(head_lit: Option<bool>, target: bool) -> bool {
+    match head_lit {
+        Some(b) => b == target,
+        None => true, // wildcard / var matches every bool
+    }
+}
+
+/// Pure row-inclusion predicate shared by `specialize_variant` and Kani proofs.
+fn variant_row_kept(head_variant: Option<usize>, target_idx: usize) -> bool {
+    match head_variant {
+        Some(idx) => idx == target_idx,
+        None => true, // wildcard / var matches every variant
+    }
+}
+
 fn is_wildcard_like(pat: &TypedPattern) -> bool {
     matches!(
         pat.kind,
@@ -397,10 +430,15 @@ fn default_matrix(matrix: &[Vec<TypedPattern>]) -> Vec<Vec<TypedPattern>> {
 fn specialize_bool(matrix: &[Vec<TypedPattern>], val: bool) -> Vec<Vec<TypedPattern>> {
     let mut out = Vec::new();
     for row in matrix {
-        match &row[0].kind {
-            TypedPatternKind::BoolLit(b) if *b == val => out.push(row[1..].to_vec()),
-            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => out.push(row[1..].to_vec()),
-            _ => {}
+        let head = match &row[0].kind {
+            TypedPatternKind::BoolLit(b) => Some(Some(*b)),
+            TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => Some(None),
+            _ => None,
+        };
+        if let Some(head_lit) = head
+            && bool_row_kept(head_lit, val)
+        {
+            out.push(row[1..].to_vec());
         }
     }
     out
@@ -456,7 +494,7 @@ fn specialize_variant(
         match &row[0].kind {
             TypedPatternKind::Variant {
                 variant_idx, args, ..
-            } if *variant_idx == target_idx => {
+            } if variant_row_kept(Some(*variant_idx), target_idx) => {
                 let mut r = args.clone();
                 r.extend_from_slice(&row[1..]);
                 out.push(r);
@@ -470,4 +508,384 @@ fn specialize_variant(
         }
     }
     out
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    const MAX_ROWS: usize = 4;
+
+    /// Stack-allocated `Bool` pattern cell (`None` = wildcard/var, `Some(b)` = literal).
+    type BoolCell = Option<bool>;
+
+    fn any_bool_cell() -> BoolCell {
+        match kani::any::<u8>() {
+            0 => None,
+            1 => Some(false),
+            2 => Some(true),
+            _ => {
+                kani::assume(false);
+                unreachable!()
+            }
+        }
+    }
+
+    fn bool_cell_matches(cell: BoolCell, v: bool) -> bool {
+        match cell {
+            None => true,
+            Some(b) => b == v,
+        }
+    }
+
+    /// 1-column Bool exhaustiveness mirroring `find_missing_pattern` using `classify_bool_column`.
+    fn missing_bool_1col(rows: &[BoolCell; MAX_ROWS], n_rows: usize) -> Option<bool> {
+        if n_rows == 0 {
+            return Some(false);
+        }
+        let mut all_wild = true;
+        let mut has_true = false;
+        let mut has_false = false;
+        let mut i = 0;
+        while i < n_rows {
+            match rows[i] {
+                None => {}
+                Some(true) => {
+                    all_wild = false;
+                    has_true = true;
+                }
+                Some(false) => {
+                    all_wild = false;
+                    has_false = true;
+                }
+            }
+            i += 1;
+        }
+        if all_wild {
+            return None;
+        }
+        match classify_bool_column(has_true, has_false) {
+            BoolColDecision::SplitBoth => None,
+            BoolColDecision::DefaultMissing(missing_val) => {
+                // Default matrix has a row iff some row has a wildcard in column 0.
+                let mut has_wild = false;
+                let mut j = 0;
+                while j < n_rows {
+                    if rows[j].is_none() {
+                        has_wild = true;
+                    }
+                    j += 1;
+                }
+                if has_wild { None } else { Some(missing_val) }
+            }
+        }
+    }
+
+    /// 2-column `Bool x Bool` exhaustiveness mirroring `find_missing_pattern`.
+    fn missing_bool_2col(rows: &[[BoolCell; 2]; MAX_ROWS], n_rows: usize) -> Option<(bool, bool)> {
+        if n_rows == 0 {
+            return Some((false, false));
+        }
+        let mut all_wild = true;
+        let mut has_true = false;
+        let mut has_false = false;
+        let mut i = 0;
+        while i < n_rows {
+            match rows[i][0] {
+                None => {}
+                Some(true) => {
+                    all_wild = false;
+                    has_true = true;
+                }
+                Some(false) => {
+                    all_wild = false;
+                    has_false = true;
+                }
+            }
+            i += 1;
+        }
+        if all_wild {
+            let mut col1 = [None; MAX_ROWS];
+            let mut j = 0;
+            while j < n_rows {
+                col1[j] = rows[j][1];
+                j += 1;
+            }
+            return missing_bool_1col(&col1, n_rows).map(|b1| (false, b1));
+        }
+
+        match classify_bool_column(has_true, has_false) {
+            BoolColDecision::SplitBoth => {
+                for val in [true, false] {
+                    let mut spec = [None; MAX_ROWS];
+                    let mut spec_len = 0;
+                    let mut j = 0;
+                    while j < n_rows {
+                        if bool_row_kept(rows[j][0], val) {
+                            spec[spec_len] = rows[j][1];
+                            spec_len += 1;
+                        }
+                        j += 1;
+                    }
+                    if let Some(b1) = missing_bool_1col(&spec, spec_len) {
+                        return Some((val, b1));
+                    }
+                }
+                None
+            }
+            BoolColDecision::DefaultMissing(missing_val) => {
+                let mut def = [None; MAX_ROWS];
+                let mut def_len = 0;
+                let mut j = 0;
+                while j < n_rows {
+                    if rows[j][0].is_none() {
+                        def[def_len] = rows[j][1];
+                        def_len += 1;
+                    }
+                    j += 1;
+                }
+                missing_bool_1col(&def, def_len).map(|b1| (missing_val, b1))
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_specialize_bool_arity_and_soundness() {
+        let n_rows: usize = kani::any();
+        kani::assume(n_rows <= MAX_ROWS);
+
+        let mut rows = [[None; 2]; MAX_ROWS];
+        let mut i = 0;
+        while i < n_rows {
+            rows[i] = [any_bool_cell(), any_bool_cell()];
+            i += 1;
+        }
+
+        let v0: bool = kani::any();
+        let v1: bool = kani::any();
+
+        // Specialize column 0 on v0.
+        let mut spec = [None; MAX_ROWS];
+        let mut spec_len = 0;
+        let mut r = 0;
+        while r < n_rows {
+            if bool_row_kept(rows[r][0], v0) {
+                spec[spec_len] = rows[r][1];
+                spec_len += 1;
+            }
+            r += 1;
+        }
+        assert!(spec_len <= n_rows);
+
+        // Soundness: (v0, v1) matches original matrix iff v1 matches specialized matrix.
+        let mut orig_matched = false;
+        let mut j = 0;
+        while j < n_rows {
+            if bool_cell_matches(rows[j][0], v0) && bool_cell_matches(rows[j][1], v1) {
+                orig_matched = true;
+            }
+            j += 1;
+        }
+        let mut spec_matched = false;
+        let mut k = 0;
+        while k < spec_len {
+            if bool_cell_matches(spec[k], v1) {
+                spec_matched = true;
+            }
+            k += 1;
+        }
+        assert_eq!(orig_matched, spec_matched);
+        kani::cover!(orig_matched, "row matched after bool specialization");
+        kani::cover!(!orig_matched, "no row matched after bool specialization");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_specialize_tuple_arity() {
+        // 2-tuple pattern in column 0 (`None` = wildcard, `Some([p0, p1])` = tuple pattern)
+        // plus 1 trailing bool column.
+        let n_rows: usize = kani::any();
+        kani::assume(n_rows <= 3);
+
+        let mut rows: [(Option<[BoolCell; 2]>, BoolCell); 3] = [(None, None); 3];
+        let mut i = 0;
+        while i < n_rows {
+            let col0 = if kani::any::<bool>() {
+                None
+            } else {
+                Some([any_bool_cell(), any_bool_cell()])
+            };
+            rows[i] = (col0, any_bool_cell());
+            i += 1;
+        }
+
+        let t0: bool = kani::any();
+        let t1: bool = kani::any();
+        let tail: bool = kani::any();
+
+        // Specialize 2-tuple column: every output row has width (cols - 1) + arity = 3.
+        let mut spec: [[BoolCell; 3]; 3] = [[None; 3]; 3];
+        let mut r = 0;
+        while r < n_rows {
+            let (head, rest) = rows[r];
+            let expanded = match head {
+                Some([p0, p1]) => [p0, p1, rest],
+                None => [None, None, rest],
+            };
+            spec[r] = expanded;
+            r += 1;
+        }
+
+        // Exact matching equivalence between tuple pattern and expanded 3-column matrix.
+        let mut orig_matched = false;
+        let mut spec_matched = false;
+        let mut j = 0;
+        while j < n_rows {
+            let (head, rest) = rows[j];
+            let head_ok = match head {
+                None => true,
+                Some([p0, p1]) => bool_cell_matches(p0, t0) && bool_cell_matches(p1, t1),
+            };
+            if head_ok && bool_cell_matches(rest, tail) {
+                orig_matched = true;
+            }
+            if bool_cell_matches(spec[j][0], t0)
+                && bool_cell_matches(spec[j][1], t1)
+                && bool_cell_matches(spec[j][2], tail)
+            {
+                spec_matched = true;
+            }
+            j += 1;
+        }
+        assert_eq!(orig_matched, spec_matched);
+        kani::cover!(orig_matched, "tuple pattern matched");
+        kani::cover!(!orig_matched, "tuple pattern did not match");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_specialize_variant_soundness() {
+        // 2-variant ADT: Variant 0 (arity 0, e.g. None) and Variant 1 (arity 1 Bool, e.g. Some(bool)).
+        // Row head: None = wildcard, Some((0, None)) = V0, Some((1, payload)) = V1(payload).
+        let n_rows: usize = kani::any();
+        kani::assume(n_rows <= MAX_ROWS);
+
+        let mut rows: [(Option<(usize, BoolCell)>, BoolCell); MAX_ROWS] = [(None, None); MAX_ROWS];
+        let mut i = 0;
+        while i < n_rows {
+            let head = match kani::any::<u8>() {
+                0 => None,
+                1 => Some((0usize, None)),
+                2 => Some((1usize, any_bool_cell())),
+                _ => {
+                    kani::assume(false);
+                    unreachable!()
+                }
+            };
+            rows[i] = (head, any_bool_cell());
+            i += 1;
+        }
+
+        // Concrete scrutinee: variant 1 with bool payload `pv` and trailing bool `tail`.
+        let target_idx: usize = if kani::any::<bool>() { 0 } else { 1 };
+        let pv: bool = kani::any();
+        let tail: bool = kani::any();
+
+        // Specialize on `target_idx`.
+        let mut spec: [[BoolCell; 2]; MAX_ROWS] = [[None; 2]; MAX_ROWS];
+        let mut spec_len = 0;
+        let mut r = 0;
+        while r < n_rows {
+            let (head, rest) = rows[r];
+            let head_variant = head.map(|(idx, _)| idx);
+            if variant_row_kept(head_variant, target_idx) {
+                let payload = match head {
+                    Some((_, p)) => p,
+                    None => None, // wildcard expands to wildcard payload
+                };
+                spec[spec_len] = [payload, rest];
+                spec_len += 1;
+            }
+            r += 1;
+        }
+
+        let mut orig_matched = false;
+        let mut j = 0;
+        while j < n_rows {
+            let (head, rest) = rows[j];
+            let head_ok = match head {
+                None => true,
+                Some((0, _)) => target_idx == 0,
+                Some((1, p)) => target_idx == 1 && bool_cell_matches(p, pv),
+                _ => false,
+            };
+            if head_ok && bool_cell_matches(rest, tail) {
+                orig_matched = true;
+            }
+            j += 1;
+        }
+
+        let mut spec_matched = false;
+        let mut k = 0;
+        while k < spec_len {
+            let payload_ok = if target_idx == 0 {
+                true
+            } else {
+                bool_cell_matches(spec[k][0], pv)
+            };
+            if payload_ok && bool_cell_matches(spec[k][1], tail) {
+                spec_matched = true;
+            }
+            k += 1;
+        }
+
+        assert_eq!(orig_matched, spec_matched);
+        kani::cover!(target_idx == 0 && orig_matched, "arity-0 variant matched");
+        kani::cover!(target_idx == 1 && orig_matched, "arity-1 variant matched");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_bool_matrix_witness_soundness() {
+        let n_rows: usize = kani::any();
+        kani::assume(n_rows <= MAX_ROWS);
+
+        let mut rows = [[None; 2]; MAX_ROWS];
+        let mut i = 0;
+        while i < n_rows {
+            rows[i] = [any_bool_cell(), any_bool_cell()];
+            i += 1;
+        }
+
+        let matches_any = |b0: bool, b1: bool| -> bool {
+            let mut j = 0;
+            while j < n_rows {
+                if bool_cell_matches(rows[j][0], b0) && bool_cell_matches(rows[j][1], b1) {
+                    return true;
+                }
+                j += 1;
+            }
+            false
+        };
+
+        match missing_bool_2col(&rows, n_rows) {
+            Some((w0, w1)) => {
+                kani::cover!(
+                    true,
+                    "non-exhaustive matrix produces counterexample witness"
+                );
+                // Witness soundness: counterexample is genuinely uncovered.
+                assert!(!matches_any(w0, w1));
+            }
+            None => {
+                kani::cover!(true, "exhaustive matrix returns None");
+                // Completeness: every (b0, b1) in {false, true}^2 is covered.
+                assert!(matches_any(false, false));
+                assert!(matches_any(false, true));
+                assert!(matches_any(true, false));
+                assert!(matches_any(true, true));
+            }
+        }
+    }
 }
