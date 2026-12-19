@@ -79,6 +79,18 @@
             (i64.lt_s (local.get $end) (local.get $start))
             (i64.gt_s (local.get $end) (local.get $len))))
       (then (unreachable)))
+    (if (i64.lt_s (local.get $start) (local.get $len))
+      (then
+        (if (i32.eq
+              (i32.and (array.get_u $str (local.get $s) (i32.wrap_i64 (local.get $start))) (i32.const 192))
+              (i32.const 128))
+          (then (unreachable)))))
+    (if (i64.lt_s (local.get $end) (local.get $len))
+      (then
+        (if (i32.eq
+              (i32.and (array.get_u $str (local.get $s) (i32.wrap_i64 (local.get $end))) (i32.const 192))
+              (i32.const 128))
+          (then (unreachable)))))
     (local.set $n (i32.wrap_i64 (i64.sub (local.get $end) (local.get $start))))
     (local.set $dst (array.new_default $str (local.get $n)))
     (array.copy $str $str (ref.as_non_null (local.get $dst)) (i32.const 0) (local.get $s) (i32.wrap_i64 (local.get $start)) (local.get $n))

@@ -16,7 +16,7 @@ A live register of verified compiler bugs, runtime limitations, and specificatio
 | `#002` | [Non-regular recursive generic types](#002-non-regular-recursive-generic-types) | Growing type arguments in recursive `deftype`/`defrecord` overflow the compiler stack | High | `resolved` | `typecheck`, `lower/registry` |
 | `#003` | [Macro hygiene excludes `_` binders](#003-macro-hygiene-excludes-_-binders) | Template-introduced `_` in `let`, `fn`, `letrec`, and `defn` params captures caller's `_` | Medium | `open` | `macro_expand` |
 | `#004` | [Unchecked WASI `fd_write` output](#004-unchecked-wasi-fd_write-output) | Stdout helpers drop `errno` and ignore `nwritten`, risking silent data loss on partial writes | Medium | `open` | `emit_wat/runtime` |
-| `#005` | [`str-slice` breaks UTF-8 invariant](#005-str-slice-breaks-utf-8-invariant) | Byte-indexed slicing can split a multi-byte UTF-8 scalar value, contradicting RFC-8's `str` contract | Low | `spec-mismatch` | `emit_wat/runtime`, `RFC-3`/`RFC-8` |
+| `#005` | [`str-slice` breaks UTF-8 invariant](#005-str-slice-breaks-utf-8-invariant) | Byte-indexed slicing can split a multi-byte UTF-8 scalar value, contradicting RFC-8's `str` contract | Low | `resolved` | `emit_wat/runtime`, `RFC-3`/`RFC-8` |
 
 *Entries are ordered by recommended fix priority (highest practical impact first).*
 
@@ -200,7 +200,7 @@ Because `print-*` returns `unit`, align the failure behavior (return early vs. `
 
 ## #005: `str-slice` breaks UTF-8 invariant
 
-- **Status:** `spec-mismatch`
+- **Status:** `resolved` (`$str_slice` now traps on non-UTF-8-boundary `start`/`end` offsets; RFC-3 updated to match RFC-8)
 - **Severity:** Low
 - **Component:** `emit_wat/runtime`, `RFC-3` / `RFC-8` (`src/emit_wat/wat/string_helpers.wat`, lines 71–85)
 - **Verified:** Reproduced via `wilo run` (`5255d75`)
