@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Functional Storage & LSM Roadmap — Phase 3: Probabilistic Filters, Pure Caches, Range Tombstones & Sketches (RFC-66 – RFC-71)
+- [RFC-66: Immutable Bloom Filters and Partitioned Prefix Filters (`std/bloom.wilo`)](docs/rfcs/rfc-66.md) — Draft
+- [RFC-67: Immutable Static Membership Filters: Xor and Ribbon Filters (`std/ribbon.wilo`)](docs/rfcs/rfc-67.md) — Draft
+- [RFC-68: Pure Functional Bounded Block and Table Caches (`std/cache.wilo`: Segmented LRU, S3-FIFO, Clock-Pro)](docs/rfcs/rfc-68.md) — Draft
+- [RFC-69: Persistent Fragmented Range Tombstones and Interval Visibility (`std/range_tombstone.wilo`)](docs/rfcs/rfc-69.md) — Draft
+- [RFC-70: Persistent Sets (`std/ordset.wilo`, `std/hashset.wilo`) and Streaming Sketches (`std/sketch.wilo`)](docs/rfcs/rfc-70.md) — Draft
+- [RFC-71: Pure Byte-Arena Chunking and Key-Prefix Interning Pools (`std/arena_chunk.wilo`)](docs/rfcs/rfc-71.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
