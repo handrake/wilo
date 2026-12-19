@@ -6,3 +6,6 @@ license = "MIT"
 description = "A statically typed, Lisp-like language compiled to WasmGC WAT"
 
 [dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
