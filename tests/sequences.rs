@@ -83,6 +83,9 @@ fn utf8_strings_ops_comparisons_and_match() {
           (let [a "hello"
                 b (str-concat "hel" "lo")
                 u "안녕\u{1F600}"
+                mixed "aéb"
+                dyn (bytes-to-str (bytes-from-str (str-concat "aé" u)))
+                dyn-slice (str-slice dyn 1 9)
                 sliced (str-slice "abcdef" 1 4)]
             (assert (= (str-len a) 5))
             (assert (= (str-len "") 0))
@@ -105,6 +108,13 @@ fn utf8_strings_ops_comparisons_and_match() {
             (assert (= (str-slice u 6 10) "\u{1F600}"))
             (assert (= (str-slice u 3 3) ""))
             (assert (= (str-slice u 10 10) ""))
+            (assert (= (str-slice mixed 0 3) "aé"))
+            (assert (= (str-slice mixed 1 3) "é"))
+            (assert (= (str-slice mixed 1 4) "éb"))
+            (assert (= (str-slice mixed 0 4) "aéb"))
+            (assert (= (str-slice mixed 1 1) ""))
+            (assert (= dyn-slice "é안녕"))
+            (assert (bytes-valid-utf8? (bytes-from-str dyn-slice)))
             (assert (= (classify (Ok "yes")) 1))
             (assert (= (classify (Ok (str-concat "안" "녕"))) 2))
             (assert (= (classify (Ok "other")) 3))
@@ -315,6 +325,7 @@ fn bounds_checks_trap_in_wasmtime() {
         r#"(defn main [] (let [_ (str-byte-at "abc" 3)] nil))"#,
         r#"(defn main [] (let [_ (str-byte-at "abc" -1)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "abc" 2 1)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "abc" -1 1)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "abc" 0 4)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "é" 0 1)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "é" 1 2)] nil))"#,
@@ -322,6 +333,8 @@ fn bounds_checks_trap_in_wasmtime() {
         r#"(defn main [] (let [_ (str-slice "안녕" 0 2)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "안녕" 1 3)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "안녕" 1 1)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 3 4)] nil))"#,
+        r#"(defn main [] (let [_ (str-slice "안녕" 1 4)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "\u{1F600}" 0 3)] nil))"#,
         r#"(defn main [] (let [_ (str-slice "\u{1F600}" 2 4)] nil))"#,
         r#"(defn main [] (let [_ (array-get (array 1 2) 2)] nil))"#,
