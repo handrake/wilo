@@ -6,9 +6,7 @@ on:
   pull_request:
     paths:
       - Cargo.toml
-      - src/types.rs
-      - src/span.rs
-      - src/emit_wat/types.rs
+      - src/**
       - .github/workflows/kani.yml
   schedule:
     - cron: '0 4 * * 1'

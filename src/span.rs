@@ -102,6 +102,8 @@ fn clamp_char_boundary(s: &str, mut byte_offset: usize) -> usize {
     byte_offset
 }
 
+/// Count Unicode scalar values using a plain byte scan instead of `str::chars().count()`
+/// (which uses SWAR/SIMD loops in `std`) to keep Kani/CBMC verification tractable.
 fn count_utf8_chars(s: &str) -> usize {
     let mut count = 0;
     for &b in s.as_bytes() {
@@ -115,6 +117,7 @@ fn count_utf8_chars(s: &str) -> usize {
 
 fn line_info(source: &str, byte_offset: usize) -> LineInfo<'_> {
     let clamped = clamp_char_boundary(source, byte_offset);
+    // Plain byte loops avoid `str::find`/`memchr` SWAR loops in `std` for CBMC tractability.
     let bytes = source.as_bytes();
     let mut line = 1;
     let mut line_start = 0;
@@ -194,8 +197,11 @@ mod tests {
 mod kani_proofs {
     use super::*;
 
-    /// Build a symbolic valid UTF-8 string of up to 4 bytes covering 1-, 2-, 3-,
-    /// and 4-byte scalars as well as ASCII newlines.
+    /// Build a symbolic valid UTF-8 string of up to 4 bytes covering representative
+    /// 1-, 2-, 3-, and 4-byte scalar shapes as well as ASCII newlines.
+    /// (Special-cased boundary lead bytes `E0`/`ED`/`EE`/`EF`/`F0`/`F4` are omitted
+    /// for CBMC tractability; `clamp_char_boundary` depends only on continuation-byte
+    /// structure, which is identical across all valid scalars of the same width.)
     fn any_utf8_bytes_up_to_4() -> ([u8; 4], usize) {
         let mut buf = [0u8; 4];
         let mut len = 0usize;
@@ -238,9 +244,9 @@ mod kani_proofs {
                     len += 1;
                 }
             }
-            // 3-byte UTF-8 scalar (e.g., Hangul '쌍' = E3..ED.. etc.) + optional ASCII
+            // 3-byte UTF-8 scalar in U+1000..U+CFFF (e.g., Hangul '쌍' = EC 8C 8D) + optional ASCII
             3 => {
-                // Valid 3-byte UTF-8 in U+1000..U+CFFF: [0xE1..=0xEC, 0x80..=0xBF, 0x80..=0xBF]
+                // Valid 3-byte UTF-8: [0xE1..=0xEC, 0x80..=0xBF, 0x80..=0xBF]
                 let b0: u8 = kani::any();
                 let b1: u8 = kani::any();
                 let b2: u8 = kani::any();
@@ -258,9 +264,9 @@ mod kani_proofs {
                     len = 4;
                 }
             }
-            // 4-byte UTF-8 scalar (e.g., emoji U+10000..U+3FFFF)
+            // 4-byte UTF-8 scalar in U+40000..U+FFFFF (lead byte F1..F3)
             4 => {
-                // Valid 4-byte UTF-8 in U+40000..U+FFFFF: [0xF1..=0xF3, 0x80..=0xBF, ...]
+                // Valid 4-byte UTF-8: [0xF1..=0xF3, 0x80..=0xBF, 0x80..=0xBF, 0x80..=0xBF]
                 let b0: u8 = kani::any();
                 let b1: u8 = kani::any();
                 let b2: u8 = kani::any();
@@ -327,9 +333,10 @@ mod kani_proofs {
 
     #[kani::proof]
     #[kani::unwind(10)]
-    fn verify_line_info_total() {
-        // Choose from representative 0..=4-byte valid UTF-8 sources covering empty,
-        // single-line, multi-line, trailing-newline, and multi-byte UTF-8 shapes.
+    fn verify_line_info_representative() {
+        // Choose from 10 representative 0..=5-byte valid UTF-8 sources covering empty,
+        // single-line, multi-line, trailing-newline, and 2/3/4-byte UTF-8 shapes,
+        // verified across all symbolic `(start_off, end_off): (usize, usize)` offsets.
         let s: &str = match kani::any::<u8>() {
             0 => "",
             1 => "a",
