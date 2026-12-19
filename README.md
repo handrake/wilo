@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 4: Abstract Models, State, Uniqueness, Effects & Resource Bounds (RFC-37 – RFC-42)
+- [RFC-37: Ghost Mathematical Models (`Seq`, `Map`, `Set`) and Representation Abstraction (`defmodel`)](docs/rfcs/rfc-37.md) — Draft
+- [RFC-38: Typestate and Content Verification for Freeze-on-Exit `bytes-builder`](docs/rfcs/rfc-38.md) — Draft
+- [RFC-39: Pure-Semantics Verification of Unique In-Place Updates (RFC-10 Bridge)](docs/rfcs/rfc-39.md) — Draft
+- [RFC-40: Ghost Trace and Filesystem Models (`GhostIO`, `GhostFS`) for Effectful WASI Programs](docs/rfcs/rfc-40.md) — Draft
+- [RFC-41: Algebraic Laws for Built-in Constraints (`Eq`, `Ord`, `Hash`) and Audited Axioms (`defaxiom`)](docs/rfcs/rfc-41.md) — Draft
+- [RFC-42: Static Verification of Bounded Recursion Depth, Tail-Call Guarantees, and Allocation Budgets](docs/rfcs/rfc-42.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
