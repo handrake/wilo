@@ -74,12 +74,26 @@ pub enum EffectAnnotation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct EnsuresClause {
+    pub ret_binder: Option<(String, Span)>,
+    pub exprs: Vec<Spanned<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contract {
+    pub requires: Vec<Spanned<Expr>>,
+    pub ensures: Vec<EnsuresClause>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct LetRecBinding {
     pub name: String,
     pub effect: Option<EffectAnnotation>,
     pub ty: Option<TypeExpr>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    pub contract: Contract,
     pub body: Vec<Spanned<Expr>>,
     pub fn_span: Span,
     pub span: Span,
@@ -121,6 +135,7 @@ pub struct Defn {
     pub effect: Option<EffectAnnotation>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    pub contract: Contract,
     pub body: Vec<Spanned<Expr>>,
     pub span: Span,
 }

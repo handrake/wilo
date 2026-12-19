@@ -1,6 +1,6 @@
 # RFC-14: Function Contracts (`requires`, `ensures`) and Runtime Contract Checking (`--check-contracts`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-12 (`docs/rfcs/rfc-12.md`), RFC-13 (`docs/rfcs/rfc-13.md`)
 - **Target:** `requires`/`ensures` contract clauses on `defn`/`letrec`, HM typechecking and macro-hygiene integration, default zero-overhead erasure, and `--check-contracts` runtime assertion instrumentation

@@ -246,6 +246,15 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
                 }
             }
 
+            // Validate contract purity for this defn.
+            validate_contract_purity(
+                &defn.contract,
+                &format!("`defn {name}`"),
+                &defn_effects,
+                &program.var_constraints,
+                &mut locals,
+            )?;
+
             if let Some(ann) = defn.effect {
                 if defn_effects[name] == Effect::Effectful {
                     let ann_str = match ann {
@@ -706,6 +715,13 @@ fn validate_letrec_annotations(
                 for (pname, _) in &b.params {
                     fn_locals.insert(pname.clone(), None);
                 }
+                validate_contract_purity(
+                    &b.contract,
+                    &format!("`letrec` binding `{}`", b.name),
+                    defn_effects,
+                    var_constraints,
+                    &mut fn_locals,
+                )?;
                 for e in &b.body {
                     validate_letrec_annotations(e, defn_effects, var_constraints, &mut fn_locals)?;
                 }
@@ -733,6 +749,48 @@ fn validate_letrec_annotations(
             Ok(())
         }
     }
+}
+
+fn validate_contract_purity(
+    contract: &crate::typecheck::TypedContract,
+    owner: &str,
+    defn_effects: &HashMap<String, Effect>,
+    var_constraints: &HashMap<TypeVarId, Constraint>,
+    locals: &mut ScopeMap<String, Option<Effect>>,
+) -> Result<(), CompileError> {
+    for req in &contract.requires {
+        let res = infer_expr(req, defn_effects, var_constraints, locals);
+        if res.effect == Effect::Effectful {
+            let (span, detail) = res
+                .first_effectful
+                .unwrap_or_else(|| (req.span, "performs an effectful operation".to_string()));
+            return Err(CompileError::new(
+                "effects",
+                format!("`requires` clause in {owner} must be pure, but {detail}"),
+                span,
+            ));
+        }
+    }
+    for ens in &contract.ensures {
+        let mut ens_locals = locals.enter();
+        if let Some(rb) = &ens.ret_binder {
+            ens_locals.insert(rb.clone(), None);
+        }
+        for e in &ens.exprs {
+            let res = infer_expr(e, defn_effects, var_constraints, &mut ens_locals);
+            if res.effect == Effect::Effectful {
+                let (span, detail) = res
+                    .first_effectful
+                    .unwrap_or_else(|| (e.span, "performs an effectful operation".to_string()));
+                return Err(CompileError::new(
+                    "effects",
+                    format!("`ensures` clause in {owner} must be pure, but {detail}"),
+                    span,
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bind_pattern_locals(

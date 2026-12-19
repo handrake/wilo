@@ -1,6 +1,7 @@
 use crate::ast::{
-    AdtDef, Defn, EffectAnnotation, Expr, FieldAccess, LetBinding, LetRecBinding, MatchArm, Param,
-    Pattern, PrimType, Program, RecordDef, RecordField, TypeExpr, VariantDef,
+    AdtDef, Contract, Defn, EffectAnnotation, EnsuresClause, Expr, FieldAccess, LetBinding,
+    LetRecBinding, MatchArm, Param, Pattern, PrimType, Program, RecordDef, RecordField, TypeExpr,
+    VariantDef,
 };
 use crate::lexer::Token;
 use crate::macro_expand;
@@ -147,6 +148,7 @@ impl Parser {
         let (name, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
         let ret_ty = self.parse_optional_ret_ty()?;
+        let contract = self.parse_contract_clauses()?;
         let mut body = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
             body.push(self.parse_expr()?);
@@ -164,9 +166,87 @@ impl Parser {
             effect,
             params,
             ret_ty,
+            contract,
             body,
             span: open.merge(close),
         })
+    }
+
+    fn peek_is_contract_clause(&self) -> Option<&'static str> {
+        if !matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) {
+            return None;
+        }
+        match self.tokens.get(self.pos + 1).map(|t| &t.node) {
+            Some(Token::Ident(s)) if s == "requires" => Some("requires"),
+            Some(Token::Ident(s)) if s == "ensures" => Some("ensures"),
+            _ => None,
+        }
+    }
+
+    fn parse_contract_clauses(&mut self) -> Result<Contract, CompileError> {
+        let mut contract = Contract::default();
+        while let Some(kind) = self.peek_is_contract_clause() {
+            let open = self.expect_token(Token::LParen, "`(` to start contract clause")?;
+            let (_, kw_span) = self.expect_ident("contract clause head")?;
+            match kind {
+                "requires" => {
+                    let mut exprs = Vec::new();
+                    while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                        exprs.push(self.parse_expr()?);
+                    }
+                    if exprs.is_empty() {
+                        return Err(CompileError::new(
+                            "parse",
+                            "`requires` clause requires at least one boolean expression",
+                            open.merge(kw_span),
+                        ));
+                    }
+                    self.expect_token(Token::RParen, "`)` to close `requires`")?;
+                    contract.requires.extend(exprs);
+                }
+                "ensures" => {
+                    let ret_binder = if matches!(self.peek_kind(), Some(Token::LBracket)) {
+                        let b_open = self.next().unwrap().span;
+                        let (bname, bspan) =
+                            self.expect_ident("return binder name in `ensures`")?;
+                        if !matches!(self.peek_kind(), Some(Token::RBracket)) {
+                            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+                            return Err(CompileError::new(
+                                "parse",
+                                "`ensures` binder vector must contain exactly one identifier",
+                                b_open.merge(sp),
+                            ));
+                        }
+                        self.expect_token(Token::RBracket, "`]` to close `ensures` binder")?;
+                        Some((bname, bspan))
+                    } else {
+                        None
+                    };
+                    let mut exprs = Vec::new();
+                    while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                        exprs.push(self.parse_expr()?);
+                    }
+                    if exprs.is_empty() {
+                        return Err(CompileError::new(
+                            "parse",
+                            "`ensures` clause requires at least one boolean expression",
+                            open.merge(kw_span),
+                        ));
+                    }
+                    let close = self.expect_token(Token::RParen, "`)` to close `ensures`")?;
+                    contract.ensures.push(EnsuresClause {
+                        ret_binder,
+                        exprs,
+                        span: open.merge(close),
+                    });
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(contract)
     }
 
     fn parse_defrecord_rest(&mut self, open: Span) -> Result<RecordDef, CompileError> {
@@ -502,6 +582,16 @@ impl Parser {
                         sp,
                     ));
                 }
+                "requires" | "ensures" => {
+                    let sp = self.next().unwrap().span;
+                    return Err(CompileError::new(
+                        "parse",
+                        format!(
+                            "`{head}` is only allowed as a leading contract clause in `defn` or `letrec`"
+                        ),
+                        sp,
+                    ));
+                }
                 _ => {}
             }
         }
@@ -773,22 +863,52 @@ impl Parser {
                 }
             }
             let (name, name_span) = self.expect_ident("binding name in `letrec`")?;
-            let value = self.parse_expr()?;
-            let fn_span = value.span;
-            let Expr::Fn {
-                params,
-                ret_ty,
-                body,
-            } = value.node
-            else {
+            let fn_open = match self.peek_kind() {
+                Some(Token::LParen) => {
+                    let open_tok = self.next().unwrap().span;
+                    match self.peek_kind() {
+                        Some(Token::Ident(s)) if s == "fn" => {
+                            self.next();
+                            open_tok
+                        }
+                        _ => {
+                            return Err(CompileError::new(
+                                "parse",
+                                format!(
+                                    "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
+                                ),
+                                open_tok,
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+                    return Err(CompileError::new(
+                        "parse",
+                        format!(
+                            "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
+                        ),
+                        sp,
+                    ));
+                }
+            };
+            let params = self.parse_params()?;
+            let ret_ty = self.parse_optional_ret_ty()?;
+            let contract = self.parse_contract_clauses()?;
+            let mut fn_body = Vec::new();
+            while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                fn_body.push(self.parse_expr()?);
+            }
+            if fn_body.is_empty() {
                 return Err(CompileError::new(
                     "parse",
-                    format!(
-                        "`letrec` binding `{name}` initializer must be a `(fn [...] ...)` expression"
-                    ),
-                    fn_span,
+                    format!("`letrec` binding `{name}` requires at least one body expression"),
+                    fn_open,
                 ));
-            };
+            }
+            let fn_close = self.expect_token(Token::RParen, "`)` to close `fn` in `letrec`")?;
+            let fn_span = fn_open.merge(fn_close);
             let span = start_span.unwrap_or(name_span).merge(fn_span);
             bindings.push(LetRecBinding {
                 name,
@@ -796,7 +916,8 @@ impl Parser {
                 ty,
                 params,
                 ret_ty,
-                body,
+                contract,
+                body: fn_body,
                 fn_span,
                 span,
             });

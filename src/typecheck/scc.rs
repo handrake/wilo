@@ -14,6 +14,18 @@ pub(super) fn compute_sccs(
         let defn = defn_map[name];
         let mut bound: ScopeSet<&str> = defn.params.iter().map(|p| p.name.as_str()).collect();
         let mut referenced = Vec::new();
+        for req in &defn.contract.requires {
+            collect_expr_refs(&req.node, &mut bound, defn_map, &mut referenced);
+        }
+        for ens in &defn.contract.ensures {
+            let mut ens_bound = bound.enter();
+            if let Some((rb, _)) = &ens.ret_binder {
+                ens_bound.insert(rb.as_str());
+            }
+            for e in &ens.exprs {
+                collect_expr_refs(&e.node, &mut ens_bound, defn_map, &mut referenced);
+            }
+        }
         for e in &defn.body {
             collect_expr_refs(&e.node, &mut bound, defn_map, &mut referenced);
         }
@@ -169,6 +181,18 @@ fn collect_expr_refs<'a>(
                 let mut fn_bound = local_bound.enter();
                 for p in &b.params {
                     fn_bound.insert(p.name.as_str());
+                }
+                for req in &b.contract.requires {
+                    collect_expr_refs(&req.node, &mut fn_bound, defn_map, out);
+                }
+                for ens in &b.contract.ensures {
+                    let mut ens_bound = fn_bound.enter();
+                    if let Some((rb, _)) = &ens.ret_binder {
+                        ens_bound.insert(rb.as_str());
+                    }
+                    for e in &ens.exprs {
+                        collect_expr_refs(&e.node, &mut ens_bound, defn_map, out);
+                    }
                 }
                 for e in &b.body {
                     collect_expr_refs(&e.node, &mut fn_bound, defn_map, out);

@@ -44,12 +44,26 @@ pub struct TypedProgram {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypedEnsuresClause {
+    pub ret_binder: Option<String>,
+    pub exprs: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TypedContract {
+    pub requires: Vec<TypedExpr>,
+    pub ensures: Vec<TypedEnsuresClause>,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedDefn {
     pub name: String,
     pub effect: Option<EffectAnnotation>,
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub contract: TypedContract,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -99,6 +113,7 @@ pub struct TypedLetRecBinding {
     pub fn_ty: Type,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub contract: TypedContract,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }

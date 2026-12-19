@@ -1,3 +1,4 @@
+pub mod contracts;
 pub mod effects;
 pub mod erase;
 
@@ -332,7 +333,12 @@ pub fn prepare_for_lowering(
 ) -> Result<(), CompileError> {
     let _summary = effects::check_effects(program)?;
     match mode {
-        VerifyMode::Erased | VerifyMode::CheckContracts { .. } | VerifyMode::Verify => {
+        VerifyMode::CheckContracts { strict } => {
+            contracts::instrument_contracts(program, strict)?;
+            erase::erase_program(program);
+            Ok(())
+        }
+        VerifyMode::Erased | VerifyMode::Verify => {
             erase::erase_program(program);
             Ok(())
         }
@@ -379,8 +385,20 @@ pub fn verify_program(
                 elapsed_ms: 0,
             });
         }
+        for ens in &defn.contract.ensures {
+            for e in &ens.exprs {
+                obligations.push(ObligationResult {
+                    function: fn_name.clone(),
+                    kind: ObligationKind::Postcondition,
+                    label: "ensures".to_string(),
+                    span: e.span,
+                    status: phase1_obligation_status(options.solver),
+                    elapsed_ms: 0,
+                });
+            }
+        }
         for expr in &defn.body {
-            collect_expr_obligations(fn_name, expr, options.solver, &mut obligations);
+            collect_expr_obligations(program, fn_name, expr, options.solver, &mut obligations);
         }
     }
 
@@ -402,6 +420,7 @@ fn phase1_obligation_status(solver: SolverKind) -> VerifyStatus {
 }
 
 fn collect_expr_obligations(
+    program: &TypedProgram,
     fn_name: &str,
     expr: &TypedExpr,
     solver: SolverKind,
@@ -421,41 +440,53 @@ fn collect_expr_obligations(
         | TypedExprKind::VariantCtorRef { .. } => {}
         TypedExprKind::Tuple(elems) | TypedExprKind::Array(elems) | TypedExprKind::Do(elems) => {
             for e in elems {
-                collect_expr_obligations(fn_name, e, solver, out);
+                collect_expr_obligations(program, fn_name, e, solver, out);
             }
         }
         TypedExprKind::TupleGet { target, .. } | TypedExprKind::RecordGet { target, .. } => {
-            collect_expr_obligations(fn_name, target, solver, out);
+            collect_expr_obligations(program, fn_name, target, solver, out);
         }
         TypedExprKind::Match { scrutinee, arms } => {
-            collect_expr_obligations(fn_name, scrutinee, solver, out);
+            collect_expr_obligations(program, fn_name, scrutinee, solver, out);
             for arm in arms {
                 for e in &arm.body {
-                    collect_expr_obligations(fn_name, e, solver, out);
+                    collect_expr_obligations(program, fn_name, e, solver, out);
                 }
             }
         }
         TypedExprKind::Let { bindings, body } => {
             for (_, _, val) in bindings {
-                collect_expr_obligations(fn_name, val, solver, out);
+                collect_expr_obligations(program, fn_name, val, solver, out);
             }
             for e in body {
-                collect_expr_obligations(fn_name, e, solver, out);
+                collect_expr_obligations(program, fn_name, e, solver, out);
             }
         }
         TypedExprKind::LetRec { bindings, body } => {
             for b in bindings {
+                for ens in &b.contract.ensures {
+                    for e in &ens.exprs {
+                        out.push(ObligationResult {
+                            function: fn_name.to_string(),
+                            kind: ObligationKind::Postcondition,
+                            label: format!("letrec `{}` ensures", b.name),
+                            span: e.span,
+                            status: phase1_obligation_status(solver),
+                            elapsed_ms: 0,
+                        });
+                    }
+                }
                 for e in &b.body {
-                    collect_expr_obligations(fn_name, e, solver, out);
+                    collect_expr_obligations(program, fn_name, e, solver, out);
                 }
             }
             for e in body {
-                collect_expr_obligations(fn_name, e, solver, out);
+                collect_expr_obligations(program, fn_name, e, solver, out);
             }
         }
         TypedExprKind::Fn { body, .. } => {
             for e in body {
-                collect_expr_obligations(fn_name, e, solver, out);
+                collect_expr_obligations(program, fn_name, e, solver, out);
             }
         }
         TypedExprKind::If {
@@ -463,31 +494,48 @@ fn collect_expr_obligations(
             then_br,
             else_br,
         } => {
-            collect_expr_obligations(fn_name, cond, solver, out);
-            collect_expr_obligations(fn_name, then_br, solver, out);
-            collect_expr_obligations(fn_name, else_br, solver, out);
+            collect_expr_obligations(program, fn_name, cond, solver, out);
+            collect_expr_obligations(program, fn_name, then_br, solver, out);
+            collect_expr_obligations(program, fn_name, else_br, solver, out);
         }
         TypedExprKind::Call { callee, args } => {
-            collect_expr_obligations(fn_name, callee, solver, out);
+            collect_expr_obligations(program, fn_name, callee, solver, out);
             for arg in args {
-                collect_expr_obligations(fn_name, arg, solver, out);
+                collect_expr_obligations(program, fn_name, arg, solver, out);
             }
-            if let TypedExprKind::BuiltinRef { builtin, .. } = callee.kind {
-                let label = match builtin {
-                    Builtin::Assert => Some("assert"),
-                    Builtin::Unreachable => Some("unreachable"),
-                    _ => None,
-                };
-                if let Some(label) = label {
-                    out.push(ObligationResult {
-                        function: fn_name.to_string(),
-                        kind: ObligationKind::Assertion,
-                        label: label.to_string(),
-                        span: expr.span,
-                        status: phase1_obligation_status(solver),
-                        elapsed_ms: 0,
-                    });
+            match &callee.kind {
+                TypedExprKind::DefnRef { name, .. } => {
+                    if let Some(target) = program.defns.get(name) {
+                        for _ in &target.contract.requires {
+                            out.push(ObligationResult {
+                                function: fn_name.to_string(),
+                                kind: ObligationKind::Precondition,
+                                label: format!("requires of `{name}`"),
+                                span: expr.span,
+                                status: phase1_obligation_status(solver),
+                                elapsed_ms: 0,
+                            });
+                        }
+                    }
                 }
+                TypedExprKind::BuiltinRef { builtin, .. } => {
+                    let label = match builtin {
+                        Builtin::Assert => Some("assert"),
+                        Builtin::Unreachable => Some("unreachable"),
+                        _ => None,
+                    };
+                    if let Some(label) = label {
+                        out.push(ObligationResult {
+                            function: fn_name.to_string(),
+                            kind: ObligationKind::Assertion,
+                            label: label.to_string(),
+                            span: expr.span,
+                            status: phase1_obligation_status(solver),
+                            elapsed_ms: 0,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
     }

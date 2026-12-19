@@ -7,9 +7,10 @@ use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
 use super::scc::{compute_sccs, tarjan_sccs};
 use super::{
-    Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedDefn, TypedExpr, TypedExprKind,
-    TypedLetRecBinding, TypedMatchArm, TypedPattern, TypedProgram, TypedRecordDef, TypedVariantDef,
-    VarState, collect_free_vars, instantiate_scheme, subst_type,
+    Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedContract, TypedDefn,
+    TypedEnsuresClause, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedMatchArm, TypedPattern,
+    TypedProgram, TypedRecordDef, TypedVariantDef, VarState, collect_free_vars, instantiate_scheme,
+    subst_type,
 };
 
 impl TypeChecker {
@@ -368,8 +369,9 @@ impl TypeChecker {
                 scc_sigs.insert(name.clone(), (params, ret_ty, fn_ty));
             }
 
-            // Step 2: typecheck every defn body in the SCC
+            // Step 2: typecheck every defn's contract and body in the SCC
             let mut raw_bodies: HashMap<String, Vec<TypedExpr>> = HashMap::new();
+            let mut raw_contracts: HashMap<String, TypedContract> = HashMap::new();
             for name in &scc {
                 let defn = defn_map[name];
                 let (params, ret_ty, _) = scc_sigs[name].clone();
@@ -377,8 +379,11 @@ impl TypeChecker {
                 for (pname, pty) in &params {
                     local_env.insert(pname.clone(), pty.clone());
                 }
+                let typed_contract =
+                    self.check_contract(&defn.contract, &ret_ty, &mut local_env)?;
                 let (typed_body, body_ty) = self.check_body(&defn.body, &mut local_env)?;
                 self.unify(&ret_ty, &body_ty, defn.span)?;
+                raw_contracts.insert(name.clone(), typed_contract);
                 raw_bodies.insert(name.clone(), typed_body);
             }
 
@@ -416,6 +421,8 @@ impl TypeChecker {
                     .map(|(n, t)| (n.clone(), self.resolve_deep(t)))
                     .collect();
                 let resolved_ret = self.resolve_deep(ret_ty);
+                let mut contract = raw_contracts.remove(name).unwrap();
+                self.finalize_contract(&mut contract, &scc_set, &scc_schemes);
                 let mut body = raw_bodies.remove(name).unwrap();
                 for expr in &mut body {
                     self.finalize_expr(expr, &scc_set, &scc_schemes);
@@ -428,6 +435,7 @@ impl TypeChecker {
                         scheme: scc_schemes[name].clone(),
                         params: resolved_params,
                         ret_ty: resolved_ret,
+                        contract,
                         body,
                         span: defn.span,
                     },
@@ -542,6 +550,7 @@ impl TypeChecker {
                         *pty = self.resolve_deep(pty);
                     }
                     b.ret_ty = self.resolve_deep(&b.ret_ty);
+                    self.finalize_contract(&mut b.contract, scc_set, scc_schemes);
                     for e in b.body.iter_mut() {
                         self.finalize_expr(e, scc_set, scc_schemes);
                     }
@@ -582,6 +591,55 @@ impl TypeChecker {
                 for a in args.iter_mut() {
                     self.finalize_expr(a, scc_set, scc_schemes);
                 }
+            }
+        }
+    }
+
+    fn check_contract(
+        &mut self,
+        contract: &crate::ast::Contract,
+        ret_ty: &Type,
+        env: &mut ScopeMap<String, Type>,
+    ) -> Result<TypedContract, CompileError> {
+        let mut requires = Vec::with_capacity(contract.requires.len());
+        for req in &contract.requires {
+            let te = self.check_expr(req, env)?;
+            self.unify(&te.ty, &Type::Prim(PrimType::Bool), req.span)?;
+            requires.push(te);
+        }
+        let mut ensures = Vec::with_capacity(contract.ensures.len());
+        for ens in &contract.ensures {
+            let mut ens_env = env.enter();
+            if let Some((rb, _)) = &ens.ret_binder {
+                ens_env.insert(rb.clone(), ret_ty.clone());
+            }
+            let mut exprs = Vec::with_capacity(ens.exprs.len());
+            for e in &ens.exprs {
+                let te = self.check_expr(e, &mut ens_env)?;
+                self.unify(&te.ty, &Type::Prim(PrimType::Bool), e.span)?;
+                exprs.push(te);
+            }
+            ensures.push(TypedEnsuresClause {
+                ret_binder: ens.ret_binder.as_ref().map(|(n, _)| n.clone()),
+                exprs,
+                span: ens.span,
+            });
+        }
+        Ok(TypedContract { requires, ensures })
+    }
+
+    fn finalize_contract(
+        &mut self,
+        contract: &mut TypedContract,
+        scc_set: &HashSet<String>,
+        scc_schemes: &HashMap<String, Scheme>,
+    ) {
+        for req in &mut contract.requires {
+            self.finalize_expr(req, scc_set, scc_schemes);
+        }
+        for ens in &mut contract.ensures {
+            for e in &mut ens.exprs {
+                self.finalize_expr(e, scc_set, scc_schemes);
             }
         }
     }
@@ -935,14 +993,15 @@ impl TypeChecker {
                         param_tys.push(pty.clone());
                         typed_params.push((p.name.clone(), pty));
                     }
-                    let (typed_fn_body, body_ty) = self.check_body(&b.body, &mut fn_env)?;
                     let final_ret = if let Some(ann) = &b.ret_ty {
-                        let expected = self.lower_type_expr(ann, &no_tp)?;
-                        self.unify(&expected, &body_ty, b.fn_span)?;
-                        expected
+                        self.lower_type_expr(ann, &no_tp)?
                     } else {
-                        body_ty
+                        self.fresh_ty(Constraint::Any)
                     };
+                    let typed_contract =
+                        self.check_contract(&b.contract, &final_ret, &mut fn_env)?;
+                    let (typed_fn_body, body_ty) = self.check_body(&b.body, &mut fn_env)?;
+                    self.unify(&final_ret, &body_ty, b.fn_span)?;
                     let inferred_fn_ty = Type::Func(param_tys, Box::new(final_ret.clone()));
                     self.unify(&expected_fn_ty, &inferred_fn_ty, b.span)?;
                     typed_bindings.push(TypedLetRecBinding {
@@ -951,6 +1010,7 @@ impl TypeChecker {
                         fn_ty: expected_fn_ty,
                         params: typed_params,
                         ret_ty: final_ret,
+                        contract: typed_contract,
                         body: typed_fn_body,
                         span: b.span,
                     });
