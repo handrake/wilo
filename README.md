@@ -129,6 +129,15 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 1 (RFC-12 – RFC-18)
+- [RFC-12: Formal Verification Architecture, Specification Erasure, and `wilo verify` Pipeline](docs/rfcs/rfc-12.md) — Draft
+- [RFC-13: Purity and Totality Effect Discipline (`^pure`, `^total`, Trap and I/O Stratification)](docs/rfcs/rfc-13.md) — Draft
+- [RFC-14: Function Contracts (`requires`, `ensures`) and Runtime Contract Checking (`--check-contracts`)](docs/rfcs/rfc-14.md) — Draft
+- [RFC-15: Specification Logic Expressions (`==>`, `<=>`, `forall`, `exists`) and Mathematical Integers (`int`)](docs/rfcs/rfc-15.md) — Draft
+- [RFC-16: Specification Functions (`defspec`) and Erased Ghost Code (`ghost`, `let-ghost`)](docs/rfcs/rfc-16.md) — Draft
+- [RFC-17: Data Invariants on Records (`defrecord`) and Algebraic Data Types (`deftype`)](docs/rfcs/rfc-17.md) — Draft
+- [RFC-18: Formal Operational Semantics and Trap-Freedom Safety Obligations](docs/rfcs/rfc-18.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
