@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Functional Storage & LSM Roadmap — Phase 4: WASI Storage I/O, WAL, SSTable, Manifest & Crash-Fault MemFS (RFC-72 – RFC-77)
+- [RFC-72: Extended WASI Preview 1 Random-Access Storage I/O and Pure `StorageBackend` Abstraction (`std/storage.wilo`)](docs/rfcs/rfc-72.md) — Draft
+- [RFC-73: Crash-Safe Write-Ahead Log (WAL) Framing and Torn-Write Recovery (`std/wal.wilo`)](docs/rfcs/rfc-73.md) — Draft
+- [RFC-74: Prefix-Compressed SSTable Data Blocks and Restart-Point Binary Search (`std/sstable_block.wilo`)](docs/rfcs/rfc-74.md) — Draft
+- [RFC-75: Immutable SSTable Format: Builder, Two-Level Index, Filter, and Footer (`std/sstable.wilo`)](docs/rfcs/rfc-75.md) — Draft
+- [RFC-76: Immutable `VersionSet`, Level File Catalog, and Atomic MANIFEST Log (`std/manifest.wilo`)](docs/rfcs/rfc-76.md) — Draft
+- [RFC-77: Pure In-Memory Virtual Filesystem (`std/memfs.wilo`) and Deterministic Crash-Fault Simulator](docs/rfcs/rfc-77.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
