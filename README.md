@@ -129,6 +129,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 6: Minimal Proof Kernel, Proof-Carrying Wasm & Compiler Verification (RFC-48 – RFC-53)
+- [RFC-48: Minimal `std`-Only Proof Kernel and Independent Proof-Object Checker (`src/verify/kernel.rs`)](docs/rfcs/rfc-48.md) — Draft
+- [RFC-49: SMT Proof Certificate Reconstruction (Alethe to Wilo Kernel)](docs/rfcs/rfc-49.md) — Draft
+- [RFC-50: Proof-Carrying Compilation (`.wilo.proof` and Wasm Verification Custom Sections)](docs/rfcs/rfc-50.md) — Draft
+- [RFC-51: Translation Validation for Lowering and Monomorphization (`src/lower/`)](docs/rfcs/rfc-51.md) — Draft
+- [RFC-52: Translation Validation for WasmGC WAT Emission (`src/emit_wat/`)](docs/rfcs/rfc-52.md) — Draft
+- [RFC-53: Formally Verified WAT Runtime Shims and Linear-Memory Scratch Isolation](docs/rfcs/rfc-53.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
