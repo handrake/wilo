@@ -8,9 +8,9 @@ use crate::types::{Constraint, Scheme, Type, TypeVarId};
 use super::scc::{compute_callable_sccs, tarjan_sccs};
 use super::{
     Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedContract, TypedDefSpec, TypedDefn,
-    TypedEnsuresClause, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedMatchArm, TypedPattern,
-    TypedProgram, TypedRecordDef, TypedVariantDef, VarState, collect_free_vars, instantiate_scheme,
-    subst_type,
+    TypedEnsuresClause, TypedExpr, TypedExprKind, TypedInvariantClause, TypedLetRecBinding,
+    TypedMatchArm, TypedPattern, TypedProgram, TypedRecordDef, TypedVariantDef, VarState,
+    collect_free_vars, instantiate_scheme, subst_type,
 };
 
 impl TypeChecker {
@@ -137,6 +137,7 @@ impl TypeChecker {
                     type_params: tp_ids,
                     fields,
                     ghost_fields: rec.fields.iter().map(|f| f.is_ghost).collect(),
+                    invariants: Vec::new(),
                     span: rec.span,
                 },
             );
@@ -193,6 +194,7 @@ impl TypeChecker {
                     name: v.name.clone(),
                     fields: vfield_tys,
                     ghost_fields: v.ghost_fields.clone(),
+                    invariant: None,
                     span: v.span,
                 });
             }
@@ -202,6 +204,7 @@ impl TypeChecker {
                     name: adt.name.clone(),
                     type_params: tp_ids,
                     variants: typed_variants,
+                    invariants: Vec::new(),
                     span: adt.span,
                 },
             );
@@ -511,6 +514,9 @@ impl TypeChecker {
             }
         }
 
+        // Typecheck record and ADT invariants now that all `defn` and `defspec` schemes are in `global_env`.
+        self.check_type_invariants(program)?;
+
         // Validate `main` signature is `(fn [] unit)`
         let main_defn = &typed_defns["main"];
         let expected_main = Type::Func(vec![], Box::new(Type::Prim(PrimType::Unit)));
@@ -541,6 +547,100 @@ impl TypeChecker {
             spec_order,
             var_constraints,
         })
+    }
+
+    fn check_type_invariants(&mut self, program: &Program) -> Result<(), CompileError> {
+        let empty_scc: HashSet<String> = HashSet::new();
+        let empty_schemes: HashMap<String, Scheme> = HashMap::new();
+
+        for rec in &program.records {
+            if rec.invariants.is_empty() {
+                continue;
+            }
+            let fields = self.records[&rec.name].fields.clone();
+            let mut env = ScopeMap::new();
+            for (fname, fty) in &fields {
+                env.insert(fname.clone(), fty.clone());
+            }
+            let mut typed_invs = Vec::with_capacity(rec.invariants.len());
+            for inv in &rec.invariants {
+                let mut exprs = Vec::with_capacity(inv.exprs.len());
+                for e in &inv.exprs {
+                    let mut te = self.check_expr(e, &mut env)?;
+                    self.unify(&te.ty, &Type::Prim(PrimType::Bool), e.span)?;
+                    self.finalize_expr(&mut te, &empty_scc, &empty_schemes);
+                    exprs.push(te);
+                }
+                typed_invs.push(TypedInvariantClause {
+                    binders: Vec::new(),
+                    exprs,
+                    span: inv.span,
+                });
+            }
+            self.records.get_mut(&rec.name).unwrap().invariants = typed_invs;
+        }
+
+        for adt in &program.adts {
+            let adt_tp_ids = self.adts[&adt.name].type_params.clone();
+            let self_ty = Type::Named(
+                adt.name.clone(),
+                adt_tp_ids.iter().map(|&id| Type::Var(id)).collect(),
+            );
+
+            // Per-variant invariants
+            for (v_idx, v) in adt.variants.iter().enumerate() {
+                let Some(inv) = &v.invariant else {
+                    continue;
+                };
+                let vfields = self.adts[&adt.name].variants[v_idx].fields.clone();
+                let mut env = ScopeMap::new();
+                for ((bname, _), fty) in inv.binders.iter().zip(vfields.iter()) {
+                    if bname != "_" {
+                        env.insert(bname.clone(), fty.clone());
+                    }
+                }
+                let mut exprs = Vec::with_capacity(inv.exprs.len());
+                for e in &inv.exprs {
+                    let mut te = self.check_expr(e, &mut env)?;
+                    self.unify(&te.ty, &Type::Prim(PrimType::Bool), e.span)?;
+                    self.finalize_expr(&mut te, &empty_scc, &empty_schemes);
+                    exprs.push(te);
+                }
+                self.adts.get_mut(&adt.name).unwrap().variants[v_idx].invariant =
+                    Some(TypedInvariantClause {
+                        binders: inv.binders.iter().map(|(n, _)| n.clone()).collect(),
+                        exprs,
+                        span: inv.span,
+                    });
+            }
+
+            // Whole-type invariants
+            if !adt.invariants.is_empty() {
+                let mut typed_invs = Vec::with_capacity(adt.invariants.len());
+                for inv in &adt.invariants {
+                    let mut env = ScopeMap::new();
+                    if let Some((self_name, _)) = inv.binders.first() {
+                        if self_name != "_" {
+                            env.insert(self_name.clone(), self_ty.clone());
+                        }
+                    }
+                    let mut exprs = Vec::with_capacity(inv.exprs.len());
+                    for e in &inv.exprs {
+                        let mut te = self.check_expr(e, &mut env)?;
+                        self.unify(&te.ty, &Type::Prim(PrimType::Bool), e.span)?;
+                        self.finalize_expr(&mut te, &empty_scc, &empty_schemes);
+                        exprs.push(te);
+                    }
+                    typed_invs.push(TypedInvariantClause {
+                        binders: inv.binders.iter().map(|(n, _)| n.clone()).collect(),
+                        exprs,
+                        span: inv.span,
+                    });
+                }
+                self.adts.get_mut(&adt.name).unwrap().invariants = typed_invs;
+            }
+        }
+        Ok(())
     }
 
     fn finalize_expr(

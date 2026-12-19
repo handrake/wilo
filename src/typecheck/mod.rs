@@ -12,11 +12,19 @@ use crate::span::{CompileError, Span};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
 #[derive(Debug, Clone)]
+pub struct TypedInvariantClause {
+    pub binders: Vec<String>,
+    pub exprs: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedRecordDef {
     pub name: String,
     pub type_params: Vec<TypeVarId>,
     pub fields: Vec<(String, Type)>,
     pub ghost_fields: Vec<bool>,
+    pub invariants: Vec<TypedInvariantClause>,
     pub span: Span,
 }
 
@@ -25,6 +33,7 @@ pub struct TypedVariantDef {
     pub name: String,
     pub fields: Vec<Type>,
     pub ghost_fields: Vec<bool>,
+    pub invariant: Option<TypedInvariantClause>,
     pub span: Span,
 }
 
@@ -33,6 +42,7 @@ pub struct TypedAdtDef {
     pub name: String,
     pub type_params: Vec<TypeVarId>,
     pub variants: Vec<TypedVariantDef>,
+    pub invariants: Vec<TypedInvariantClause>,
     pub span: Span,
 }
 

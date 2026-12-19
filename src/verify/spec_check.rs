@@ -71,6 +71,44 @@ pub fn check_specs(program: &TypedProgram) -> Result<(), CompileError> {
         }
     }
 
+    // 1b. Check record & ADT invariants in `ExprContext::Spec`, and validate
+    //     that recursive `defspec`s referenced by ADT whole-type invariants are structurally decreasing (RFC-17 §3.3).
+    for rec in program.records.values() {
+        let mut ghost_vars: ScopeMap<String, bool> = ScopeMap::new();
+        for ((fname, _), &is_ghost) in rec.fields.iter().zip(rec.ghost_fields.iter()) {
+            ghost_vars.insert(fname.clone(), is_ghost);
+        }
+        for inv in &rec.invariants {
+            for e in &inv.exprs {
+                check_expr(program, e, ExprContext::Spec, &mut ghost_vars, false)?;
+            }
+        }
+    }
+    for adt in program.adts.values() {
+        for v in &adt.variants {
+            if let Some(inv) = &v.invariant {
+                let mut ghost_vars: ScopeMap<String, bool> = ScopeMap::new();
+                for (bname, &is_ghost) in inv.binders.iter().zip(v.ghost_fields.iter()) {
+                    ghost_vars.insert(bname.clone(), is_ghost);
+                }
+                for e in &inv.exprs {
+                    check_expr(program, e, ExprContext::Spec, &mut ghost_vars, false)?;
+                }
+            }
+        }
+        for inv in &adt.invariants {
+            let mut ghost_vars: ScopeMap<String, bool> = ScopeMap::new();
+            for e in &inv.exprs {
+                check_expr(program, e, ExprContext::Spec, &mut ghost_vars, false)?;
+                let mut referenced_specs = Vec::new();
+                collect_spec_refs(e, &mut referenced_specs);
+                for sname in referenced_specs {
+                    check_invariant_spec_well_founded(program, &sname, &adt.name, inv.span)?;
+                }
+            }
+        }
+    }
+
     // 2. Check all `defspec` bodies in `ExprContext::Spec`.
     for name in &program.spec_order {
         let spec = &program.specs[name];
@@ -575,6 +613,252 @@ fn collect_pattern_ghost_binders(
         | TypedPatternKind::CharLit(_)
         | TypedPatternKind::StrLit(_)
         | TypedPatternKind::NilLit => {}
+    }
+}
+
+fn collect_spec_refs(expr: &TypedExpr, out: &mut Vec<String>) {
+    match &expr.kind {
+        TypedExprKind::SpecRef { name, .. } => {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        TypedExprKind::Tuple(es) | TypedExprKind::Array(es) | TypedExprKind::Do(es) => {
+            for e in es {
+                collect_spec_refs(e, out);
+            }
+        }
+        TypedExprKind::TupleGet { target, .. } | TypedExprKind::RecordGet { target, .. } => {
+            collect_spec_refs(target, out);
+        }
+        TypedExprKind::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_spec_refs(cond, out);
+            collect_spec_refs(then_br, out);
+            collect_spec_refs(else_br, out);
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            collect_spec_refs(scrutinee, out);
+            for arm in arms {
+                for e in &arm.body {
+                    collect_spec_refs(e, out);
+                }
+            }
+        }
+        TypedExprKind::Let { bindings, body } | TypedExprKind::LetGhost { bindings, body } => {
+            for (_, _, v) in bindings {
+                collect_spec_refs(v, out);
+            }
+            for e in body {
+                collect_spec_refs(e, out);
+            }
+        }
+        TypedExprKind::LetRec { bindings, body } => {
+            for b in bindings {
+                for e in &b.body {
+                    collect_spec_refs(e, out);
+                }
+            }
+            for e in body {
+                collect_spec_refs(e, out);
+            }
+        }
+        TypedExprKind::Fn { body, .. } => {
+            for e in body {
+                collect_spec_refs(e, out);
+            }
+        }
+        TypedExprKind::Call { callee, args } => {
+            collect_spec_refs(callee, out);
+            for a in args {
+                collect_spec_refs(a, out);
+            }
+        }
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            collect_spec_refs(lhs, out);
+            collect_spec_refs(rhs, out);
+        }
+        TypedExprKind::Forall { body, .. }
+        | TypedExprKind::Exists { body, .. }
+        | TypedExprKind::Ghost(body) => collect_spec_refs(body, out),
+        _ => {}
+    }
+}
+
+/// RFC-17 Section 3.3: any directly self-recursive `defspec` used in an ADT whole-type
+/// invariant must pass a strictly smaller pattern-matched sub-term on every self-call.
+fn check_invariant_spec_well_founded(
+    program: &TypedProgram,
+    spec_name: &str,
+    adt_name: &str,
+    inv_span: Span,
+) -> Result<(), CompileError> {
+    let Some(spec) = program.specs.get(spec_name) else {
+        return Ok(());
+    };
+    let mut subterms: ScopeMap<String, bool> = ScopeMap::new();
+    for (pname, _) in &spec.params {
+        subterms.insert(pname.clone(), false);
+    }
+    for e in &spec.body {
+        check_spec_structural_calls(e, spec_name, adt_name, &mut subterms, inv_span)?;
+    }
+    Ok(())
+}
+
+fn check_spec_structural_calls(
+    expr: &TypedExpr,
+    spec_name: &str,
+    adt_name: &str,
+    subterms: &mut ScopeMap<String, bool>,
+    inv_span: Span,
+) -> Result<(), CompileError> {
+    match &expr.kind {
+        TypedExprKind::Call { callee, args } => {
+            if let TypedExprKind::SpecRef { name, .. } = &callee.kind {
+                if name == spec_name {
+                    let has_decreasing_subterm = args.iter().any(|arg| {
+                        if let TypedExprKind::LocalVar(v) = &arg.kind {
+                            subterms.get(v).copied().unwrap_or(false)
+                        } else {
+                            false
+                        }
+                    });
+                    if !has_decreasing_subterm {
+                        return Err(CompileError::new(
+                            "spec",
+                            format!(
+                                "recursive invariant predicate `{spec_name}` on `deftype {adt_name}` is not structurally decreasing at recursive call"
+                            ),
+                            expr.span.merge(inv_span),
+                        ));
+                    }
+                }
+            }
+            check_spec_structural_calls(callee, spec_name, adt_name, subterms, inv_span)?;
+            for a in args {
+                check_spec_structural_calls(a, spec_name, adt_name, subterms, inv_span)?;
+            }
+            Ok(())
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            check_spec_structural_calls(scrutinee, spec_name, adt_name, subterms, inv_span)?;
+            let scrut_is_param_or_subterm = match &scrutinee.kind {
+                TypedExprKind::LocalVar(v) => subterms.get(v).is_some(),
+                _ => false,
+            };
+            for arm in arms {
+                let mut arm_subterms = subterms.enter();
+                mark_subterm_pattern_binders(
+                    &arm.pattern,
+                    scrut_is_param_or_subterm,
+                    false,
+                    &mut arm_subterms,
+                );
+                for e in &arm.body {
+                    check_spec_structural_calls(
+                        e,
+                        spec_name,
+                        adt_name,
+                        &mut arm_subterms,
+                        inv_span,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        TypedExprKind::Tuple(es) | TypedExprKind::Array(es) | TypedExprKind::Do(es) => {
+            for e in es {
+                check_spec_structural_calls(e, spec_name, adt_name, subterms, inv_span)?;
+            }
+            Ok(())
+        }
+        TypedExprKind::TupleGet { target, .. } | TypedExprKind::RecordGet { target, .. } => {
+            check_spec_structural_calls(target, spec_name, adt_name, subterms, inv_span)
+        }
+        TypedExprKind::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            check_spec_structural_calls(cond, spec_name, adt_name, subterms, inv_span)?;
+            check_spec_structural_calls(then_br, spec_name, adt_name, subterms, inv_span)?;
+            check_spec_structural_calls(else_br, spec_name, adt_name, subterms, inv_span)
+        }
+        TypedExprKind::Let { bindings, body } | TypedExprKind::LetGhost { bindings, body } => {
+            let mut inner = subterms.enter();
+            for (n, _, v) in bindings {
+                check_spec_structural_calls(v, spec_name, adt_name, &mut inner, inv_span)?;
+                let is_sub = matches!(&v.kind, TypedExprKind::LocalVar(lv) if inner.get(lv).copied().unwrap_or(false));
+                inner.insert(n.clone(), is_sub);
+            }
+            for e in body {
+                check_spec_structural_calls(e, spec_name, adt_name, &mut inner, inv_span)?;
+            }
+            Ok(())
+        }
+        TypedExprKind::LetRec { bindings, body } => {
+            for b in bindings {
+                let mut fn_sub = subterms.enter();
+                for (p, _) in &b.params {
+                    fn_sub.insert(p.clone(), false);
+                }
+                for e in &b.body {
+                    check_spec_structural_calls(e, spec_name, adt_name, &mut fn_sub, inv_span)?;
+                }
+            }
+            for e in body {
+                check_spec_structural_calls(e, spec_name, adt_name, subterms, inv_span)?;
+            }
+            Ok(())
+        }
+        TypedExprKind::Fn { params, body, .. } => {
+            let mut fn_sub = subterms.enter();
+            for (p, _) in params {
+                fn_sub.insert(p.clone(), false);
+            }
+            for e in body {
+                check_spec_structural_calls(e, spec_name, adt_name, &mut fn_sub, inv_span)?;
+            }
+            Ok(())
+        }
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            check_spec_structural_calls(lhs, spec_name, adt_name, subterms, inv_span)?;
+            check_spec_structural_calls(rhs, spec_name, adt_name, subterms, inv_span)
+        }
+        TypedExprKind::Forall { body, .. }
+        | TypedExprKind::Exists { body, .. }
+        | TypedExprKind::Ghost(body) => {
+            check_spec_structural_calls(body, spec_name, adt_name, subterms, inv_span)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn mark_subterm_pattern_binders(
+    pat: &TypedPattern,
+    scrut_tracked: bool,
+    inside_ctor: bool,
+    subterms: &mut ScopeMap<String, bool>,
+) {
+    match &pat.kind {
+        TypedPatternKind::Var(name) => {
+            subterms.insert(name.clone(), scrut_tracked && inside_ctor);
+        }
+        TypedPatternKind::Variant { args, .. } | TypedPatternKind::Record { args, .. } => {
+            for p in args {
+                mark_subterm_pattern_binders(p, scrut_tracked, true, subterms);
+            }
+        }
+        TypedPatternKind::Tuple(subs) => {
+            for p in subs {
+                mark_subterm_pattern_binders(p, scrut_tracked, inside_ctor, subterms);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -40,12 +40,15 @@ pub fn erase_program(program: &mut TypedProgram) {
         }
         rec.fields = new_fields;
         rec.ghost_fields = vec![false; rec.fields.len()];
+        rec.invariants.clear();
         maps.record_ghost_fields.insert(rname.clone(), mask);
         maps.record_field_remap.insert(rname.clone(), remap);
     }
 
     for (aname, adt) in &mut program.adts {
+        adt.invariants.clear();
         for (v_idx, v) in adt.variants.iter_mut().enumerate() {
+            v.invariant = None;
             let mask = v.ghost_fields.clone();
             let mut new_fields = Vec::new();
             for (fty, &is_ghost) in v.fields.drain(..).zip(mask.iter()) {

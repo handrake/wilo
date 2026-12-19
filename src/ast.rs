@@ -111,10 +111,18 @@ pub struct RecordField {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct InvariantClause {
+    pub binders: Vec<(String, Span)>,
+    pub exprs: Vec<Spanned<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecordDef {
     pub name: String,
     pub type_params: Vec<(String, Span)>,
     pub fields: Vec<RecordField>,
+    pub invariants: Vec<InvariantClause>,
     pub span: Span,
 }
 
@@ -123,6 +131,7 @@ pub struct VariantDef {
     pub name: String,
     pub fields: Vec<TypeExpr>,
     pub ghost_fields: Vec<bool>,
+    pub invariant: Option<InvariantClause>,
     pub span: Span,
 }
 
@@ -131,6 +140,7 @@ pub struct AdtDef {
     pub name: String,
     pub type_params: Vec<(String, Span)>,
     pub variants: Vec<VariantDef>,
+    pub invariants: Vec<InvariantClause>,
     pub span: Span,
 }
 

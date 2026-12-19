@@ -882,7 +882,68 @@ impl Expander {
                             self.apply_hygiene(target, mark, renames);
                         }
                     }
-                    Some("defrecord" | "deftype") => {}
+                    Some("defrecord") => {
+                        for item in items.get_mut(2..).unwrap_or(&mut []) {
+                            if let SExprKind::List(inv_items) = &mut item.kind
+                                && inv_items.first().and_then(SExpr::as_ident) == Some("invariant")
+                            {
+                                for e in inv_items.get_mut(1..).unwrap_or(&mut []) {
+                                    self.apply_hygiene(e, mark, renames);
+                                }
+                            }
+                        }
+                    }
+                    Some("deftype") => {
+                        for item in items.get_mut(2..).unwrap_or(&mut []) {
+                            if let SExprKind::List(sub) = &mut item.kind {
+                                if sub.first().and_then(SExpr::as_ident) == Some("invariant") {
+                                    let mut inv_inner = renames.enter();
+                                    let expr_start = if let Some(bvec) = sub.get_mut(1)
+                                        && let SExprKind::Vector(bs) = &mut bvec.kind
+                                    {
+                                        for b in bs.iter_mut() {
+                                            self.maybe_rename_binder(b, mark, &mut inv_inner);
+                                        }
+                                        2
+                                    } else {
+                                        1
+                                    };
+                                    for e in sub.get_mut(expr_start..).unwrap_or(&mut []) {
+                                        self.apply_hygiene(e, mark, &mut inv_inner);
+                                    }
+                                } else {
+                                    for vitem in sub.get_mut(1..).unwrap_or(&mut []) {
+                                        if let SExprKind::List(inv_items) = &mut vitem.kind
+                                            && inv_items.first().and_then(SExpr::as_ident)
+                                                == Some("invariant")
+                                        {
+                                            let mut inv_inner = renames.enter();
+                                            let expr_start = if let Some(bvec) =
+                                                inv_items.get_mut(1)
+                                                && let SExprKind::Vector(bs) = &mut bvec.kind
+                                            {
+                                                for b in bs.iter_mut() {
+                                                    self.maybe_rename_binder(
+                                                        b,
+                                                        mark,
+                                                        &mut inv_inner,
+                                                    );
+                                                }
+                                                2
+                                            } else {
+                                                1
+                                            };
+                                            for e in
+                                                inv_items.get_mut(expr_start..).unwrap_or(&mut [])
+                                            {
+                                                self.apply_hygiene(e, mark, &mut inv_inner);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Some("splice") => {
                         for sub in items.get_mut(1..).unwrap_or(&mut []) {
                             self.apply_hygiene(sub, mark, renames);

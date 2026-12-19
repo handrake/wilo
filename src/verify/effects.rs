@@ -333,6 +333,80 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
         )?;
     }
 
+    // Validate record & ADT invariant purity after all SCCs have converged.
+    for rec in program.records.values() {
+        let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+        for (fname, _) in &rec.fields {
+            locals.insert(fname.clone(), None);
+        }
+        for inv in &rec.invariants {
+            for e in &inv.exprs {
+                let res = infer_expr(e, &defn_effects, &program.var_constraints, &mut locals);
+                if res.effect == Effect::Effectful {
+                    let (span, detail) = res
+                        .first_effectful
+                        .unwrap_or_else(|| (e.span, "performs an effectful operation".to_string()));
+                    return Err(CompileError::new(
+                        "effects",
+                        format!(
+                            "`invariant` on `defrecord {}` must be pure, but {detail}",
+                            rec.name
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+    }
+    for adt in program.adts.values() {
+        for v in &adt.variants {
+            if let Some(inv) = &v.invariant {
+                let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+                for b in &inv.binders {
+                    locals.insert(b.clone(), None);
+                }
+                for e in &inv.exprs {
+                    let res = infer_expr(e, &defn_effects, &program.var_constraints, &mut locals);
+                    if res.effect == Effect::Effectful {
+                        let (span, detail) = res.first_effectful.unwrap_or_else(|| {
+                            (e.span, "performs an effectful operation".to_string())
+                        });
+                        return Err(CompileError::new(
+                            "effects",
+                            format!(
+                                "`invariant` on variant `{}.{}` must be pure, but {detail}",
+                                adt.name, v.name
+                            ),
+                            span,
+                        ));
+                    }
+                }
+            }
+        }
+        for inv in &adt.invariants {
+            let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+            for b in &inv.binders {
+                locals.insert(b.clone(), None);
+            }
+            for e in &inv.exprs {
+                let res = infer_expr(e, &defn_effects, &program.var_constraints, &mut locals);
+                if res.effect == Effect::Effectful {
+                    let (span, detail) = res
+                        .first_effectful
+                        .unwrap_or_else(|| (e.span, "performs an effectful operation".to_string()));
+                    return Err(CompileError::new(
+                        "effects",
+                        format!(
+                            "`invariant` on `deftype {}` must be pure, but {detail}",
+                            adt.name
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(EffectSummary {
         defn_effects,
         recursive_defns,

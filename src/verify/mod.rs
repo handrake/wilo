@@ -522,6 +522,57 @@ fn collect_expr_obligations(
                         }
                     }
                 }
+                TypedExprKind::RecordCtorRef { record_name, .. } => {
+                    if let Some(rec) = program.records.get(record_name) {
+                        for inv in &rec.invariants {
+                            for e in &inv.exprs {
+                                out.push(ObligationResult {
+                                    function: fn_name.to_string(),
+                                    kind: ObligationKind::DataInvariant,
+                                    label: format!("invariant of `defrecord {record_name}`"),
+                                    span: expr.span.merge(e.span),
+                                    status: phase1_obligation_status(solver),
+                                    elapsed_ms: 0,
+                                });
+                            }
+                        }
+                    }
+                }
+                TypedExprKind::VariantCtorRef {
+                    adt_name,
+                    variant_idx,
+                    variant_name,
+                    ..
+                } => {
+                    if let Some(adt) = program.adts.get(adt_name) {
+                        if let Some(inv) = &adt.variants[*variant_idx].invariant {
+                            for e in &inv.exprs {
+                                out.push(ObligationResult {
+                                    function: fn_name.to_string(),
+                                    kind: ObligationKind::DataInvariant,
+                                    label: format!(
+                                        "invariant of variant `{adt_name}.{variant_name}`"
+                                    ),
+                                    span: expr.span.merge(e.span),
+                                    status: phase1_obligation_status(solver),
+                                    elapsed_ms: 0,
+                                });
+                            }
+                        }
+                        for inv in &adt.invariants {
+                            for e in &inv.exprs {
+                                out.push(ObligationResult {
+                                    function: fn_name.to_string(),
+                                    kind: ObligationKind::DataInvariant,
+                                    label: format!("invariant of `deftype {adt_name}`"),
+                                    span: expr.span.merge(e.span),
+                                    status: phase1_obligation_status(solver),
+                                    elapsed_ms: 0,
+                                });
+                            }
+                        }
+                    }
+                }
                 TypedExprKind::BuiltinRef { builtin, .. } => {
                     let label = match builtin {
                         Builtin::Assert => Some("assert"),

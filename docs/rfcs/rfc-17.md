@@ -1,6 +1,6 @@
 # RFC-17: Data Invariants on Records (`defrecord`) and Algebraic Data Types (`deftype`)
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-2 (`docs/rfcs/rfc-2.md`), RFC-14 (`docs/rfcs/rfc-14.md`), RFC-15 (`docs/rfcs/rfc-15.md`), RFC-16 (`docs/rfcs/rfc-16.md`)
 - **Target:** `(invariant ...)` clauses on `defrecord` and `deftype`, construction-site proof obligations, elimination-site assumptions, sound induction discipline for recursive types, and optional `--check-contracts` instrumentation

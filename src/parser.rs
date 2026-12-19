@@ -1,7 +1,7 @@
 use crate::ast::{
     AdtDef, Contract, DefSpec, Defn, EffectAnnotation, EnsuresClause, Expr, FieldAccess,
-    LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType, Program, RecordDef, RecordField,
-    TypeExpr, VariantDef,
+    InvariantClause, LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType, Program,
+    RecordDef, RecordField, TypeExpr, VariantDef,
 };
 use crate::lexer::Token;
 use crate::macro_expand;
@@ -300,11 +300,92 @@ impl Parser {
         };
 
         let fields = self.parse_record_fields()?;
+        let mut invariants = Vec::new();
+        while self.peek_is_invariant_clause() {
+            invariants.push(self.parse_invariant_clause(None)?);
+        }
         let close = self.expect_token(Token::RParen, "`)` to close `defrecord`")?;
         Ok(RecordDef {
             name,
             type_params,
             fields,
+            invariants,
+            span: open.merge(close),
+        })
+    }
+
+    fn peek_is_invariant_clause(&self) -> bool {
+        matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) && matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.node),
+            Some(Token::Ident(s)) if s == "invariant"
+        )
+    }
+
+    /// Parses `(invariant expr+)` (when `expected_binders == None`, for `defrecord`)
+    /// or `(invariant [b1 ... bk] expr+)` (when `expected_binders == Some(k)`).
+    fn parse_invariant_clause(
+        &mut self,
+        expected_binders: Option<usize>,
+    ) -> Result<InvariantClause, CompileError> {
+        let open = self.expect_token(Token::LParen, "`(` to start `invariant`")?;
+        let (_, kw_span) = self.expect_ident("`invariant`")?;
+        let binders = if let Some(expected) = expected_binders {
+            let b_open = self.expect_token(Token::LBracket, "`[` for `invariant` binder vector")?;
+            let mut bs = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+                let (bname, bspan) = self.expect_ident("binder name in `invariant`")?;
+                if bname != "_" && !seen.insert(bname.clone()) {
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("duplicate binder `{bname}` in `invariant`"),
+                        bspan,
+                    ));
+                }
+                bs.push((bname, bspan));
+            }
+            let b_close = self.expect_token(Token::RBracket, "`]` to close `invariant` binders")?;
+            if bs.len() != expected {
+                return Err(CompileError::new(
+                    "parse",
+                    format!(
+                        "`invariant` expects {expected} binder(s), found {}",
+                        bs.len()
+                    ),
+                    b_open.merge(b_close),
+                ));
+            }
+            bs
+        } else {
+            if matches!(self.peek_kind(), Some(Token::LBracket)) {
+                let sp = self.peek().unwrap().span;
+                return Err(CompileError::new(
+                    "parse",
+                    "`defrecord` invariants reference field names directly and do not take a `[...]` binder vector",
+                    sp,
+                ));
+            }
+            Vec::new()
+        };
+
+        let mut exprs = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            exprs.push(self.parse_expr()?);
+        }
+        if exprs.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`invariant` clause requires at least one boolean expression",
+                open.merge(kw_span),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `invariant`")?;
+        Ok(InvariantClause {
+            binders,
+            exprs,
             span: open.merge(close),
         })
     }
@@ -386,12 +467,38 @@ impl Parser {
         };
 
         let mut variants = Vec::new();
+        let mut invariants = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            if self.peek_is_invariant_clause() {
+                invariants.push(self.parse_invariant_clause(Some(1))?);
+                continue;
+            }
             let v_open = self.expect_token(Token::LParen, "`(` to start variant")?;
             let (vname, _) = self.expect_ident("variant constructor name")?;
             let mut vfields = Vec::new();
             let mut ghost_fields = Vec::new();
+            let mut v_invariant: Option<InvariantClause> = None;
             while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+                if self.peek_is_invariant_clause() {
+                    if v_invariant.is_some() {
+                        let sp = self.peek().unwrap().span;
+                        return Err(CompileError::new(
+                            "parse",
+                            format!("duplicate `invariant` clause on variant `{vname}`"),
+                            sp,
+                        ));
+                    }
+                    v_invariant = Some(self.parse_invariant_clause(Some(vfields.len()))?);
+                    continue;
+                }
+                if v_invariant.is_some() {
+                    let sp = self.peek().unwrap().span;
+                    return Err(CompileError::new(
+                        "parse",
+                        format!("variant `{vname}` `invariant` must be trailing after all fields"),
+                        sp,
+                    ));
+                }
                 if matches!(self.peek_kind(), Some(Token::Caret)) {
                     let caret = self.next().unwrap().span;
                     let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
@@ -415,6 +522,7 @@ impl Parser {
                 name: vname,
                 fields: vfields,
                 ghost_fields,
+                invariant: v_invariant,
                 span: v_open.merge(v_close),
             });
         }
@@ -430,6 +538,7 @@ impl Parser {
             name,
             type_params,
             variants,
+            invariants,
             span: open.merge(close),
         })
     }
