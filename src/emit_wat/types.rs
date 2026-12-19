@@ -162,13 +162,21 @@ pub(super) fn array_helper_name(helper: ArrayHelper) -> String {
     }
 }
 
+fn format_wat_byte(b: u8) -> ([u8; 3], usize) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    if (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\' {
+        ([b, 0, 0], 1)
+    } else {
+        ([b'\\', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]], 3)
+    }
+}
+
 pub(super) fn format_wat_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
-        if (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\' {
-            out.push(b as char);
-        } else {
-            write!(out, "\\{b:02x}").unwrap();
+        let (enc, len) = format_wat_byte(b);
+        for &eb in &enc[..len] {
+            out.push(eb as char);
         }
     }
     out
@@ -249,5 +257,44 @@ pub(super) fn format_f64(v: f64) -> String {
         "-inf".into()
     } else {
         format!("{v:?}")
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn is_lower_hex(b: u8) -> bool {
+        b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+    }
+
+    fn hex_val(b: u8) -> u8 {
+        if b.is_ascii_digit() {
+            b - b'0'
+        } else {
+            10 + (b - b'a')
+        }
+    }
+
+    #[kani::proof]
+    fn verify_format_wat_byte_exhaustive() {
+        let b: u8 = kani::any();
+        let (enc, len) = format_wat_byte(b);
+
+        assert!(len == 1 || len == 3);
+        if len == 1 {
+            kani::cover!(true, "plain printable ASCII byte");
+            assert!((0x20..=0x7e).contains(&enc[0]));
+            assert!(enc[0] != b'"' && enc[0] != b'\\');
+            assert_eq!(enc[0], b);
+        } else {
+            kani::cover!(true, "hex-escaped byte");
+            assert_eq!(enc[0], b'\\');
+            assert!(is_lower_hex(enc[1]));
+            assert!(is_lower_hex(enc[2]));
+            // Exact round-trip decoding of the emitted \xx escape
+            let decoded = (hex_val(enc[1]) << 4) | hex_val(enc[2]);
+            assert_eq!(decoded, b);
+        }
     }
 }
