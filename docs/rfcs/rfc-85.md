@@ -1,6 +1,6 @@
 # RFC-85: Kani Bounded Model Checking for Compiler Core Kernels
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Date:** 2026-12-19
 - **Depends on:** RFC-1 (`docs/rfcs/rfc-1.md`), RFC-2 (`docs/rfcs/rfc-2.md`), RFC-8 (`docs/rfcs/rfc-8.md`), RFC-11 (`docs/rfcs/rfc-11.md`)
 - **Target:** Zero-dependency `#[cfg(kani)]` bounded model checking proof harnesses for Rust compiler core kernels (`src/types.rs`, `src/span.rs`, `src/scope.rs`, `src/typecheck/pattern.rs`, `src/typecheck/scc.rs`, `src/lower/registry.rs`, `src/emit_wat/types.rs`) and a dedicated CI verification workflow (`.github/workflows/kani.yml`)
@@ -65,7 +65,7 @@ Kani excels on pure or self-contained kernels with bounded state spaces, and str
 | `verify_constraint_intersect_soundness` | Arbitrary valid `a, b` and `p: PrimType` | `a.intersect(b) == Some(c)` implies `c.allows_prim(p) == (a.allows_prim(p) && b.allows_prim(p))`; `a.intersect(b) == None` iff no `PrimType` is allowed by both `a` and `b`. |
 | `verify_constraint_default_prim_sound` | Arbitrary valid `c: Constraint` | If `c.default_prim() == Some(p)`, then `c.allows_prim(p)` is `true`; every singleton mask `Prims(prim_bit(p))` defaults to `Some(p)`; `MASK_INT` and `MASK_NUM` default to `Some(I64)`; `MASK_FLOAT` defaults to `Some(F64)`. |
 | `verify_constraint_hierarchy` | All `p: PrimType` | `INT ⊂ NUM ⊂ ORD ⊂ EQ`, `FLOAT ⊂ NUM`, `INT ⊂ HASH`, `HASH ⊂ EQ`, and `BytesBuilder` is excluded from `EQ`, `ORD`, and `HASH`. |
-| `verify_sanitize_wat_ident_bounded` | Bounded ASCII byte arrays (`len <= 8`) | Panic-freedom; non-empty output; every emitted character is a valid WAT identifier character (`[A-Za-z0-9_]` or valid hex escape). |
+| `verify_sanitize_wat_char_exhaustive` | All `ch: char` (1,112,064 Unicode scalars) | Panic-freedom; output length `1..=7`; every emitted byte is in `[A-Za-z0-9_]`; leading ASCII digit iff `ch.is_ascii_digit()`; character-level idempotence (implying full string idempotence for `sanitize_wat_ident`). |
 
 Illustrative harness structure:
 
@@ -134,8 +134,8 @@ Diagnostic formatting slices arbitrary source strings using byte spans that may 
 | Harness | Input Domain | Proven Property |
 | :--- | :--- | :--- |
 | `verify_span_merge_lattice` | Arbitrary `a, b, c: Span` | Commutativity, associativity, idempotence, and containment (`merged.start <= a.start`, `merged.end >= a.end`, etc.) without overflow. |
-| `verify_clamp_char_boundary` | Bounded valid UTF-8 strings (`<= 8` bytes, including 1-, 2-, 3-, and 4-byte scalars) and arbitrary `off: usize` | Never panics; returned index `r` satisfies `r <= s.len()`, `r <= off`, `s.is_char_boundary(r)`, and `r` is the largest valid char boundary `<= min(off, s.len())`. |
-| `verify_format_with_source_total` | Bounded valid UTF-8 strings (`<= 8` bytes, with/without `\n`) and arbitrary `(start, end): (usize, usize)` (including `start > end`, `usize::MAX`) | `line_info` and `CompileError::format_with_source` never panic; `info.line >= 1`, `info.col >= 1`, `info.start_byte <= info.line_end <= source.len()`, and both endpoints are valid UTF-8 char boundaries. |
+| `verify_clamp_char_boundary` | Representative 0..=4-byte valid UTF-8 shapes (1-, 2-, 3-, and 4-byte scalars plus ASCII newlines) and arbitrary `off: usize` | Never panics; returned index `r` satisfies `r <= s.len()`, `r <= off`, `s.is_char_boundary(r)`, and `r` is the largest valid char boundary `<= min(off, s.len())`. |
+| `verify_line_info_representative` | 10 representative 0..=5-byte valid UTF-8 sources (empty, single/multi-line, 2/3/4-byte UTF-8) and arbitrary `(start, end): (usize, usize)` (including `start > end`, `usize::MAX`) | `line_info` and the span-end clamping/caret logic never panic; `info.line >= 1`, `info.col >= 1`, `info.start_byte <= info.line_end <= source.len()`, both endpoints are valid UTF-8 char boundaries, and `caret_len >= 1`. |
 
 ### 3.3 Undo-Log Scope Stacks (`src/scope.rs`)
 
@@ -147,7 +147,7 @@ Diagnostic formatting slices arbitrary source strings using byte spans that may 
 | `verify_scope_map_root_clean` | Same bounded sequence returning to `depth == 0` | `depth == 0` implies `undo.is_empty()`, and root-level inserts do not grow `undo`. |
 | `verify_scope_set_refines_snapshot_stack` | Key domain `u8` in `0..4`, bounded nested operations (`depth <= 3`, `ops <= 8`) | `insert` return value (`bool` newly inserted) and `contains` match a reference `Vec<[bool; 4]>` stack across all nesting levels; `depth == 0` implies `undo.is_empty()`. |
 
-**Hasher note (see Section 5):** `std::collections::HashMap` defaults to `RandomState` (SipHash), which generates large SAT formulas under CBMC. Parameterizing `ScopeMap<K, V, S = RandomState>` (or providing a `#[cfg(kani)]` deterministic identity `BuildHasher` constructor) keeps CBMC verification fast without changing any production call sites.
+**Backing-store note (see Section 5):** `std::collections::HashMap` (`hashbrown`) and `Vec` reallocation generate large SAT formulas under CBMC. Parameterizing `ScopeMap<K, V, M = HashMap<K, V>, U = Vec<(K, Option<V>)>>` and `ScopeSet<K, S = HashSet<K>, U = Vec<K>>` over internal backing-store and undo-stack traits lets production keep default `HashMap`/`HashSet`/`Vec` with zero caller changes while `#[cfg(kani)]` verifies the exact `enter`/`insert`/`rollback`/`Drop` logic over fixed-capacity stack arrays.
 
 ### 3.4 Pattern Exhaustiveness Matrix Kernels (`src/typecheck/pattern.rs`)
 
@@ -164,9 +164,9 @@ Diagnostic formatting slices arbitrary source strings using byte spans that may 
 
 | Module | Harness | Input Domain | Proven Property |
 | :--- | :--- | :--- | :--- |
-| `src/typecheck/scc.rs` | `verify_tarjan_scc_partition_and_topo` | Arbitrary directed graphs on `N <= 4` vertices (represented as an index adjacency matrix / `tarjan_sccs_indexed` core) | Every vertex `0..N` appears in exactly one SCC; `u` and `v` share an SCC iff `u` reaches `v` and `v` reaches `u`; if edge `u -> v` crosses SCCs, `scc_of(v)` appears strictly before `scc_of(u)` (callees before callers); never panics. |
-| `src/lower/registry.rs` | `verify_expansion_depth_bound_guard` | Bounded depth counter transitions up to `MAX_TYPE_EXPANSION_DEPTH` | Depth guard always rejects recursion exceeding `MAX_TYPE_EXPANSION_DEPTH` with `Err(CompileError)` before arithmetic overflow or unbounded recursion, and restores depth cleanly on every exit path. |
-| `src/emit_wat/types.rs` | `verify_format_wat_bytes_safe` | Arbitrary byte slices of length `0..=6` | Never panics; output is strictly printable ASCII (`0x20..=0x7e`); raw `"` and unescaped `\` never appear in output; output length is bounded by `4 * input.len()`. |
+| `src/typecheck/scc.rs` | `verify_tarjan_scc_partition_and_topo` | Arbitrary directed graphs on `N <= 4` vertices via the allocation-free `tarjan_assign_sccs_buf` core | Every vertex `0..N` appears in exactly one SCC; `u` and `v` share an SCC iff `u` reaches `v` and `v` reaches `u`; if edge `u -> v` crosses SCCs, `scc_of(v)` appears strictly before `scc_of(u)` (callees before callers); never panics. |
+| `src/lower/registry.rs` | `verify_expansion_depth_bound_guard` | Bounded `TypeDepthCounter` transitions up to `MAX_TYPE_EXPANSION_DEPTH` | Depth guard always rejects recursion at `MAX_TYPE_EXPANSION_DEPTH` before arithmetic overflow or unbounded recursion, and restores depth cleanly on every exit path. |
+| `src/emit_wat/types.rs` | `verify_format_wat_byte_exhaustive` | All 256 `u8` byte values via `format_wat_byte` | Never panics; output is strictly printable ASCII (`0x20..=0x7e`); raw `"` and unescaped `\` never appear; every `\xx` escape round-trips identically to the input byte. |
 
 ### 3.6 Panic & `unreachable!()` Tightening Audit
 
@@ -192,10 +192,10 @@ Bounded model checking fails in practice when harnesses are written like unconst
 
 To keep proofs fast and avoid duplicating production logic into separate "model" functions that can drift, two minimal, behavior-preserving refactorings are permitted:
 
-1. **`ScopeMap` / `ScopeSet` hasher parameterization (`src/scope.rs`):**
-   - Generalize `ScopeMap<K, V, S = RandomState>` and `ScopeSet<K, S = RandomState>` with `with_hasher(hasher: S)` so production code keeps exact default `RandomState` behavior, while `#[cfg(kani)]` harnesses instantiate an identity `BuildHasher` for `u8` keys.
+1. **`ScopeMap` / `ScopeSet` backing-store parameterization (`src/scope.rs`):**
+   - Generalize `ScopeMap<K, V, M = HashMap<K, V>, U = Vec<(K, Option<V>)>>` and `ScopeSet<K, S = HashSet<K>, U = Vec<K>>` over internal `ScopeMapBacking`, `ScopeSetBacking`, and `UndoStack` traits so production code keeps default `HashMap`/`HashSet`/`Vec` behavior while `#[cfg(kani)]` harnesses instantiate fixed-capacity stack arrays for `usize` keys `0..4`.
 2. **Index-based Tarjan SCC core (`src/typecheck/scc.rs`):**
-   - Factor the core Tarjan algorithm into a small private helper `tarjan_sccs_indexed(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>>` (or slice-based) called by the existing string-keyed `tarjan_sccs`. This eliminates `HashMap<String, _>` overhead in both production and Kani proofs while ensuring Kani verifies the exact production algorithm.
+   - Factor the core Tarjan algorithm into a private scratch-buffer helper `tarjan_assign_sccs_buf` called by `tarjan_sccs`. This eliminates `HashMap<String, _>` overhead inside recursion in both production and Kani proofs while ensuring Kani verifies the exact production algorithm.
 
 Neither refactoring changes Wilo's external API, language semantics, or emitted WAT.
 
@@ -222,7 +222,7 @@ Contributors without Kani continue using `cargo check`, `cargo clippy --all-targ
 Because `kani-verifier` setup and CBMC solving take longer than Wilo's fast `ci.yml` check, Kani runs in a dedicated workflow `.github/workflows/kani.yml`:
 
 - **Triggers:**
-  - `pull_request` with `paths` filter on verified kernel files (`src/types.rs`, `src/span.rs`, `src/scope.rs`, `src/typecheck/pattern.rs`, `src/typecheck/scc.rs`, `src/lower/registry.rs`, `src/emit_wat/types.rs`, `Cargo.toml`, `.github/workflows/kani.yml`)
+  - `pull_request` with `paths` filter covering `src/**`, `Cargo.toml`, and `.github/workflows/kani.yml`
   - `push` to `main`
   - Weekly `schedule` + `workflow_dispatch`
 - **Pinning & caching:** Pin `kani-verifier` to an explicit release version (matching how `ci.yml` pins `WASMTIME_VERSION`) and cache the Kani toolchain / CBMC bundle.

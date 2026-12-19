@@ -382,16 +382,31 @@ impl<'a> WatEmitter<'a> {
         nullable_locals: &HashSet<LocalId>,
         indent: usize,
     ) {
+        if matches!(pat, LoweredPattern::Wildcard | LoweredPattern::Bind(None)) {
+            return;
+        }
+        let Some(src) = target else {
+            unreachable!("non-unit lowered pattern requires a scrutinee target local");
+        };
+        self.emit_value_pattern(pat, src, fail_label, nullable_locals, indent);
+    }
+
+    fn emit_value_pattern(
+        &mut self,
+        pat: &LoweredPattern,
+        src: LocalId,
+        fail_label: &str,
+        nullable_locals: &HashSet<LocalId>,
+        indent: usize,
+    ) {
         match pat {
             LoweredPattern::Wildcard | LoweredPattern::Bind(None) => {}
             LoweredPattern::Bind(Some(dst)) => {
-                let src = target.expect("non-unit pattern binding requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "local.set $l{}", dst.0).unwrap();
             }
             LoweredPattern::I32Lit(v) => {
-                let src = target.expect("i32 literal pattern requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "i32.const {v}").unwrap();
@@ -401,7 +416,6 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
             LoweredPattern::I64Lit(v) => {
-                let src = target.expect("i64 literal pattern requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "i64.const {v}").unwrap();
@@ -411,7 +425,6 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
             LoweredPattern::F32Lit(v) => {
-                let src = target.expect("f32 literal pattern requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "f32.const {}", format_f32(*v)).unwrap();
@@ -421,7 +434,6 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
             LoweredPattern::F64Lit(v) => {
-                let src = target.expect("f64 literal pattern requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "f64.const {}", format_f64(*v)).unwrap();
@@ -431,7 +443,6 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
             LoweredPattern::StrLit(StrLitId(id)) => {
-                let src = target.expect("str literal pattern requires target local");
                 self.emit_local_get(src, nullable_locals, indent);
                 self.indent(indent);
                 writeln!(self.out, "global.get $g_str_{id}").unwrap();
@@ -445,7 +456,6 @@ impl<'a> WatEmitter<'a> {
                 writeln!(self.out, "br_if {fail_label}").unwrap();
             }
             LoweredPattern::Tuple { tuple_id, fields } => {
-                let src = target.expect("tuple pattern requires target local");
                 let struct_name = format!("$tup_{}", tuple_id.0);
                 self.emit_struct_subpatterns(
                     src,
@@ -457,7 +467,6 @@ impl<'a> WatEmitter<'a> {
                 );
             }
             LoweredPattern::Record { record_id, fields } => {
-                let src = target.expect("record pattern requires target local");
                 let struct_name = format!("$rec_{}", record_id.0);
                 self.emit_struct_subpatterns(
                     src,
@@ -474,7 +483,6 @@ impl<'a> WatEmitter<'a> {
                 casted_local,
                 fields,
             } => {
-                let src = target.expect("variant pattern requires target local");
                 let aid = adt_id.0;
                 let cast_lbl = format!("$c{}", self.next_label());
                 let variant_ty = format!("$adt_{aid}_v{variant_idx}");
@@ -509,9 +517,12 @@ impl<'a> WatEmitter<'a> {
                 } else {
                     self.indent(indent);
                     self.out.push_str("drop\n");
-                    // Still recurse into any unit sub-patterns (no-op)
+                    // All fields of this variant are zero-sized `unit` (elided).
                     for (_, _, sp) in fields {
-                        self.emit_pattern(sp, None, fail_label, nullable_locals, indent);
+                        debug_assert!(matches!(
+                            sp,
+                            LoweredPattern::Wildcard | LoweredPattern::Bind(None)
+                        ));
                     }
                 }
             }
@@ -528,21 +539,21 @@ impl<'a> WatEmitter<'a> {
         indent: usize,
     ) {
         for (wf_opt, sub_local_opt, sub_pat) in fields {
-            if matches!(sub_pat, LoweredPattern::Wildcard) {
+            if matches!(
+                sub_pat,
+                LoweredPattern::Wildcard | LoweredPattern::Bind(None)
+            ) {
                 continue;
             }
-            match (wf_opt, sub_local_opt) {
-                (Some(wf), Some(sub_lid)) => {
-                    self.emit_local_get(struct_local, nullable_locals, indent);
-                    self.indent(indent);
-                    writeln!(self.out, "struct.get {struct_name} $f{wf}").unwrap();
-                    self.indent(indent);
-                    writeln!(self.out, "local.set $l{}", sub_lid.0).unwrap();
-                    self.emit_pattern(sub_pat, Some(*sub_lid), fail_label, nullable_locals, indent);
-                }
-                _ => {
-                    self.emit_pattern(sub_pat, None, fail_label, nullable_locals, indent);
-                }
+            if let (Some(wf), Some(sub_lid)) = (wf_opt, sub_local_opt) {
+                self.emit_local_get(struct_local, nullable_locals, indent);
+                self.indent(indent);
+                writeln!(self.out, "struct.get {struct_name} $f{wf}").unwrap();
+                self.indent(indent);
+                writeln!(self.out, "local.set $l{}", sub_lid.0).unwrap();
+                self.emit_value_pattern(sub_pat, *sub_lid, fail_label, nullable_locals, indent);
+            } else {
+                unreachable!("non-unit struct sub-pattern requires a Wasm field and local");
             }
         }
     }
