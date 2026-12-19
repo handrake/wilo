@@ -105,7 +105,9 @@ pub fn builtin_effect(
         | Builtin::Rotr
         | Builtin::Clz
         | Builtin::Ctz
-        | Builtin::Popcnt => Effect::PureTotal,
+        | Builtin::Popcnt
+        | Builtin::I32ToInt
+        | Builtin::I64ToInt => Effect::PureTotal,
 
         // Division: IEEE-754 float division is PureTotal; integer division may trap on 0 or MIN/-1.
         Builtin::Div => match operand_ty {
@@ -140,7 +142,9 @@ pub fn builtin_effect(
         | Builtin::ArrayConcat
         | Builtin::ArrayPush
         | Builtin::ArrayInsert
-        | Builtin::ArrayRemove => Effect::PurePartial,
+        | Builtin::ArrayRemove
+        | Builtin::IntDiv
+        | Builtin::IntMod => Effect::PurePartial,
 
         // Effectful: WASI stdout I/O, host clock, and stateful mutable bytes-builder
         Builtin::PrintChar
@@ -562,6 +566,23 @@ fn infer_expr(
             acc.latent = None;
             acc
         }
+
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            let mut acc = infer_expr(lhs, defn_effects, var_constraints, locals);
+            acc.merge(infer_expr(rhs, defn_effects, var_constraints, locals));
+            acc.latent = None;
+            acc
+        }
+
+        TypedExprKind::Forall { binders, body } | TypedExprKind::Exists { binders, body } => {
+            let mut q_locals = locals.enter();
+            for (bname, _) in binders {
+                q_locals.insert(bname.clone(), None);
+            }
+            let mut acc = infer_expr(body, defn_effects, var_constraints, &mut q_locals);
+            acc.latent = None;
+            acc
+        }
     }
 }
 
@@ -748,6 +769,17 @@ fn validate_letrec_annotations(
             }
             Ok(())
         }
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            validate_letrec_annotations(lhs, defn_effects, var_constraints, locals)?;
+            validate_letrec_annotations(rhs, defn_effects, var_constraints, locals)
+        }
+        TypedExprKind::Forall { binders, body } | TypedExprKind::Exists { binders, body } => {
+            let mut q_locals = locals.enter();
+            for (bname, _) in binders {
+                q_locals.insert(bname.clone(), None);
+            }
+            validate_letrec_annotations(body, defn_effects, var_constraints, &mut q_locals)
+        }
     }
 }
 
@@ -889,6 +921,13 @@ fn collect_defn_refs(expr: &TypedExpr, out: &mut Vec<String>) {
             for a in args {
                 collect_defn_refs(a, out);
             }
+        }
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            collect_defn_refs(lhs, out);
+            collect_defn_refs(rhs, out);
+        }
+        TypedExprKind::Forall { body, .. } | TypedExprKind::Exists { body, .. } => {
+            collect_defn_refs(body, out);
         }
     }
 }

@@ -15,11 +15,14 @@ const BIT_UNIT: u16 = 1 << 6;
 const BIT_STR: u16 = 1 << 7;
 const BIT_BYTES: u16 = 1 << 8;
 const BIT_BYTES_BUILDER: u16 = 1 << 9;
+const BIT_SPEC_INT: u16 = 1 << 10;
 
 const MASK_INT: u16 = BIT_I32 | BIT_I64;
+const MASK_SPEC_INT: u16 = MASK_INT | BIT_SPEC_INT;
 const MASK_FLOAT: u16 = BIT_F32 | BIT_F64;
 const MASK_NUM: u16 = MASK_INT | MASK_FLOAT;
-const MASK_ORD: u16 = MASK_NUM | BIT_CHAR | BIT_STR | BIT_BYTES;
+const MASK_SPEC_NUM: u16 = MASK_NUM | BIT_SPEC_INT;
+const MASK_ORD: u16 = MASK_SPEC_NUM | BIT_CHAR | BIT_STR | BIT_BYTES;
 const MASK_EQ: u16 = MASK_ORD | BIT_BOOL | BIT_UNIT;
 const MASK_HASH: u16 = MASK_INT | BIT_BOOL | BIT_CHAR | BIT_UNIT | BIT_STR | BIT_BYTES;
 
@@ -35,6 +38,7 @@ fn prim_bit(p: PrimType) -> u16 {
         PrimType::Str => BIT_STR,
         PrimType::Bytes => BIT_BYTES,
         PrimType::BytesBuilder => BIT_BYTES_BUILDER,
+        PrimType::SpecInt => BIT_SPEC_INT,
     }
 }
 
@@ -46,8 +50,10 @@ pub enum Constraint {
 
 impl Constraint {
     pub const INT: Constraint = Constraint::Prims(MASK_INT);
+    pub const SPEC_INT: Constraint = Constraint::Prims(MASK_SPEC_INT);
     pub const FLOAT: Constraint = Constraint::Prims(MASK_FLOAT);
     pub const NUM: Constraint = Constraint::Prims(MASK_NUM);
+    pub const SPEC_NUM: Constraint = Constraint::Prims(MASK_SPEC_NUM);
     pub const ORD: Constraint = Constraint::Prims(MASK_ORD);
     pub const EQ: Constraint = Constraint::Prims(MASK_EQ);
     pub const HASH: Constraint = Constraint::Prims(MASK_HASH);
@@ -112,7 +118,10 @@ impl Constraint {
         if m == BIT_BYTES_BUILDER {
             return Some(PrimType::BytesBuilder);
         }
-        if m == MASK_INT || m == MASK_NUM {
+        if m == BIT_SPEC_INT {
+            return Some(PrimType::SpecInt);
+        }
+        if m == MASK_INT || m == MASK_SPEC_INT || m == MASK_NUM || m == MASK_SPEC_NUM {
             return Some(PrimType::I64);
         }
         if m == MASK_FLOAT {
@@ -127,8 +136,10 @@ impl fmt::Display for Constraint {
         match *self {
             Constraint::Any => write!(f, "Any"),
             Constraint::Prims(MASK_INT) => write!(f, "Int"),
+            Constraint::Prims(MASK_SPEC_INT) => write!(f, "Int|int"),
             Constraint::Prims(MASK_FLOAT) => write!(f, "Float"),
             Constraint::Prims(MASK_NUM) => write!(f, "Num"),
+            Constraint::Prims(MASK_SPEC_NUM) => write!(f, "Num|int"),
             Constraint::Prims(MASK_ORD) => write!(f, "Ord"),
             Constraint::Prims(MASK_EQ) => write!(f, "Eq"),
             Constraint::Prims(MASK_HASH) => write!(f, "Hash"),
@@ -145,6 +156,7 @@ impl fmt::Display for Constraint {
                     PrimType::Str,
                     PrimType::Bytes,
                     PrimType::BytesBuilder,
+                    PrimType::SpecInt,
                 ] {
                     if (m & prim_bit(p)) != 0 {
                         names.push(p.as_str());
@@ -241,6 +253,7 @@ impl ConcreteType {
             PrimType::Str => ConcreteType::Str,
             PrimType::Bytes => ConcreteType::Bytes,
             PrimType::BytesBuilder => ConcreteType::BytesBuilder,
+            PrimType::SpecInt => unreachable!("spec-only `int` must be erased before lowering"),
         }
     }
 

@@ -407,6 +407,7 @@ impl Parser {
                     "str" => Some(PrimType::Str),
                     "bytes" => Some(PrimType::Bytes),
                     "bytes-builder" => Some(PrimType::BytesBuilder),
+                    "int" => Some(PrimType::SpecInt),
                     _ => None,
                 };
                 if let Some(p) = prim {
@@ -573,6 +574,22 @@ impl Parser {
                 "match" => {
                     self.next();
                     return self.parse_match_expr(open);
+                }
+                "==>" => {
+                    self.next();
+                    return self.parse_binary_logic(open, "==>", false);
+                }
+                "<=>" => {
+                    self.next();
+                    return self.parse_binary_logic(open, "<=>", true);
+                }
+                "forall" => {
+                    self.next();
+                    return self.parse_quantifier(open, "forall", true);
+                }
+                "exists" => {
+                    self.next();
+                    return self.parse_quantifier(open, "exists", false);
                 }
                 "defn" | "defrecord" | "deftype" => {
                     let sp = self.next().unwrap().span;
@@ -974,6 +991,85 @@ impl Parser {
             },
             open.merge(close),
         ))
+    }
+
+    fn parse_binary_logic(
+        &mut self,
+        open: Span,
+        name: &str,
+        is_iff: bool,
+    ) -> Result<Spanned<Expr>, CompileError> {
+        let lhs = self.parse_expr()?;
+        let rhs = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` expects exactly 2 boolean arguments"),
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close logic expression")?;
+        let node = if is_iff {
+            Expr::Iff {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            }
+        } else {
+            Expr::Implies {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            }
+        };
+        Ok(Spanned::new(node, open.merge(close)))
+    }
+
+    fn parse_quantifier(
+        &mut self,
+        open: Span,
+        name: &str,
+        is_forall: bool,
+    ) -> Result<Spanned<Expr>, CompileError> {
+        let binders = self.parse_params()?;
+        if binders.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` requires at least one bound variable"),
+                open,
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for b in &binders {
+            if !seen.insert(b.name.as_str()) {
+                return Err(CompileError::new(
+                    "parse",
+                    format!("duplicate binder `{}` in `{name}`", b.name),
+                    b.span,
+                ));
+            }
+        }
+        let body = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                format!("`{name}` expects a single body expression"),
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close quantifier")?;
+        let node = if is_forall {
+            Expr::Forall {
+                binders,
+                body: Box::new(body),
+            }
+        } else {
+            Expr::Exists {
+                binders,
+                body: Box::new(body),
+            }
+        };
+        Ok(Spanned::new(node, open.merge(close)))
     }
 
     fn parse_if(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {

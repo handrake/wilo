@@ -1,6 +1,7 @@
 pub mod contracts;
 pub mod effects;
 pub mod erase;
+pub mod spec_check;
 
 use std::collections::HashSet;
 use std::fmt::{self, Write};
@@ -332,6 +333,7 @@ pub fn prepare_for_lowering(
     mode: VerifyMode,
 ) -> Result<(), CompileError> {
     let _summary = effects::check_effects(program)?;
+    spec_check::check_specs(program)?;
     match mode {
         VerifyMode::CheckContracts { strict } => {
             contracts::instrument_contracts(program, strict)?;
@@ -351,6 +353,7 @@ pub fn verify_program(
     options: &VerifyOptions,
 ) -> Result<VerifyReport, CompileError> {
     let summary = effects::check_effects(program)?;
+    spec_check::check_specs(program)?;
     let filter: Option<HashSet<&str>> = if options.functions.is_empty() {
         None
     } else {
@@ -537,6 +540,13 @@ fn collect_expr_obligations(
                 }
                 _ => {}
             }
+        }
+        TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+            collect_expr_obligations(program, fn_name, lhs, solver, out);
+            collect_expr_obligations(program, fn_name, rhs, solver, out);
+        }
+        TypedExprKind::Forall { body, .. } | TypedExprKind::Exists { body, .. } => {
+            collect_expr_obligations(program, fn_name, body, solver, out);
         }
     }
 }

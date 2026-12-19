@@ -108,6 +108,11 @@ pub enum Builtin {
     Clz,
     Ctz,
     Popcnt,
+    // Spec-only mathematical integer conversions & Euclidean division (RFC-15)
+    I32ToInt,
+    I64ToInt,
+    IntDiv,
+    IntMod,
 }
 
 impl Builtin {
@@ -211,6 +216,10 @@ impl Builtin {
             "clz" => Some(Builtin::Clz),
             "ctz" => Some(Builtin::Ctz),
             "popcnt" => Some(Builtin::Popcnt),
+            "i32->int" => Some(Builtin::I32ToInt),
+            "i64->int" => Some(Builtin::I64ToInt),
+            "int-div" => Some(Builtin::IntDiv),
+            "int-mod" => Some(Builtin::IntMod),
             _ => None,
         }
     }
@@ -316,6 +325,10 @@ impl Builtin {
             Builtin::Clz => "clz",
             Builtin::Ctz => "ctz",
             Builtin::Popcnt => "popcnt",
+            Builtin::I32ToInt => "i32->int",
+            Builtin::I64ToInt => "i64->int",
+            Builtin::IntDiv => "int-div",
+            Builtin::IntMod => "int-mod",
         }
     }
 }
@@ -323,13 +336,18 @@ impl Builtin {
 impl TypeChecker {
     pub(super) fn instantiate_builtin(&mut self, builtin: Builtin) -> (Type, Vec<Type>) {
         match builtin {
-            Builtin::Add | Builtin::Sub | Builtin::Mul | Builtin::Div => {
+            Builtin::Add | Builtin::Sub | Builtin::Mul => {
+                let a = self.fresh_ty(Constraint::SPEC_NUM);
+                let ty = Type::Func(vec![a.clone(), a.clone()], Box::new(a.clone()));
+                (ty, vec![a])
+            }
+            Builtin::Div => {
                 let a = self.fresh_ty(Constraint::NUM);
                 let ty = Type::Func(vec![a.clone(), a.clone()], Box::new(a.clone()));
                 (ty, vec![a])
             }
             Builtin::Neg => {
-                let a = self.fresh_ty(Constraint::NUM);
+                let a = self.fresh_ty(Constraint::SPEC_NUM);
                 let ty = Type::Func(vec![a.clone()], Box::new(a.clone()));
                 (ty, vec![a])
             }
@@ -771,12 +789,12 @@ impl TypeChecker {
                 (ty, vec![a])
             }
             Builtin::Abs => {
-                let a = self.fresh_ty(Constraint::NUM);
+                let a = self.fresh_ty(Constraint::SPEC_NUM);
                 let ty = Type::Func(vec![a.clone()], Box::new(a.clone()));
                 (ty, vec![a])
             }
             Builtin::Min | Builtin::Max => {
-                let a = self.fresh_ty(Constraint::NUM);
+                let a = self.fresh_ty(Constraint::SPEC_NUM);
                 let ty = Type::Func(vec![a.clone(), a.clone()], Box::new(a.clone()));
                 (ty, vec![a])
             }
@@ -797,6 +815,27 @@ impl TypeChecker {
                 let ty = Type::Func(vec![a.clone(), a.clone()], Box::new(a.clone()));
                 (ty, vec![a])
             }
+            Builtin::I32ToInt => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::I32)],
+                    Box::new(Type::Prim(PrimType::SpecInt)),
+                ),
+                vec![],
+            ),
+            Builtin::I64ToInt => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::I64)],
+                    Box::new(Type::Prim(PrimType::SpecInt)),
+                ),
+                vec![],
+            ),
+            Builtin::IntDiv | Builtin::IntMod => (
+                Type::Func(
+                    vec![Type::Prim(PrimType::SpecInt), Type::Prim(PrimType::SpecInt)],
+                    Box::new(Type::Prim(PrimType::SpecInt)),
+                ),
+                vec![],
+            ),
         }
     }
 }

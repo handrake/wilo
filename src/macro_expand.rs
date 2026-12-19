@@ -824,6 +824,17 @@ impl Expander {
                             &mut inner,
                         );
                     }
+                    Some("forall" | "exists") => {
+                        let mut inner = renames.enter();
+                        if let Some(bind_sexpr) = items.get_mut(1)
+                            && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
+                        {
+                            self.rename_param_vector(bind_items, mark, &mut inner);
+                        }
+                        for e in items.get_mut(2..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, &mut inner);
+                        }
+                    }
                     Some("match") => {
                         if let Some(scrut) = items.get_mut(1) {
                             self.apply_hygiene(scrut, mark, renames);

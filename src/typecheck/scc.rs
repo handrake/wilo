@@ -232,5 +232,16 @@ fn collect_expr_refs<'a>(
                 collect_expr_refs(&a.node, bound, defn_map, out);
             }
         }
+        Expr::Implies { lhs, rhs } | Expr::Iff { lhs, rhs } => {
+            collect_expr_refs(&lhs.node, bound, defn_map, out);
+            collect_expr_refs(&rhs.node, bound, defn_map, out);
+        }
+        Expr::Forall { binders, body } | Expr::Exists { binders, body } => {
+            let mut inner = bound.enter();
+            for b in binders {
+                inner.insert(b.name.as_str());
+            }
+            collect_expr_refs(&body.node, &mut inner, defn_map, out);
+        }
     }
 }

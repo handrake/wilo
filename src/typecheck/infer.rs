@@ -26,6 +26,7 @@ impl TypeChecker {
             "str",
             "bytes",
             "bytes-builder",
+            "int",
             "fn",
             "tuple",
             "array",
@@ -592,6 +593,16 @@ impl TypeChecker {
                     self.finalize_expr(a, scc_set, scc_schemes);
                 }
             }
+            TypedExprKind::Implies { lhs, rhs } | TypedExprKind::Iff { lhs, rhs } => {
+                self.finalize_expr(lhs, scc_set, scc_schemes);
+                self.finalize_expr(rhs, scc_set, scc_schemes);
+            }
+            TypedExprKind::Forall { binders, body } | TypedExprKind::Exists { binders, body } => {
+                for (_, ty) in binders.iter_mut() {
+                    *ty = self.resolve_deep(ty);
+                }
+                self.finalize_expr(body, scc_set, scc_schemes);
+            }
         }
     }
 
@@ -671,7 +682,7 @@ impl TypeChecker {
                 let ty = match width {
                     Some(IntWidth::I32) => Type::Prim(PrimType::I32),
                     Some(IntWidth::I64) => Type::Prim(PrimType::I64),
-                    None => self.fresh_ty(Constraint::INT),
+                    None => self.fresh_ty(Constraint::SPEC_INT),
                 };
                 Ok(TypedExpr {
                     kind: TypedExprKind::IntLit(*v),
@@ -1143,6 +1154,65 @@ impl TypeChecker {
                         args: targs,
                     },
                     ty: ret_ty,
+                    span,
+                })
+            }
+            Expr::Implies { lhs, rhs } => {
+                let tl = self.check_expr(lhs, env)?;
+                self.unify(&tl.ty, &Type::Prim(PrimType::Bool), lhs.span)?;
+                let tr = self.check_expr(rhs, env)?;
+                self.unify(&tr.ty, &Type::Prim(PrimType::Bool), rhs.span)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Implies {
+                        lhs: Box::new(tl),
+                        rhs: Box::new(tr),
+                    },
+                    ty: Type::Prim(PrimType::Bool),
+                    span,
+                })
+            }
+            Expr::Iff { lhs, rhs } => {
+                let tl = self.check_expr(lhs, env)?;
+                self.unify(&tl.ty, &Type::Prim(PrimType::Bool), lhs.span)?;
+                let tr = self.check_expr(rhs, env)?;
+                self.unify(&tr.ty, &Type::Prim(PrimType::Bool), rhs.span)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Iff {
+                        lhs: Box::new(tl),
+                        rhs: Box::new(tr),
+                    },
+                    ty: Type::Prim(PrimType::Bool),
+                    span,
+                })
+            }
+            Expr::Forall { binders, body } | Expr::Exists { binders, body } => {
+                let is_forall = matches!(expr.node, Expr::Forall { .. });
+                let mut inner_env = env.enter();
+                let mut typed_binders = Vec::with_capacity(binders.len());
+                for b in binders {
+                    let bty = match &b.ty {
+                        Some(te) => self.lower_type_expr(te, &no_tp)?,
+                        None => self.fresh_ty(Constraint::Any),
+                    };
+                    inner_env.insert(b.name.clone(), bty.clone());
+                    typed_binders.push((b.name.clone(), bty));
+                }
+                let tbody = self.check_expr(body, &mut inner_env)?;
+                self.unify(&tbody.ty, &Type::Prim(PrimType::Bool), body.span)?;
+                let kind = if is_forall {
+                    TypedExprKind::Forall {
+                        binders: typed_binders,
+                        body: Box::new(tbody),
+                    }
+                } else {
+                    TypedExprKind::Exists {
+                        binders: typed_binders,
+                        body: Box::new(tbody),
+                    }
+                };
+                Ok(TypedExpr {
+                    kind,
+                    ty: Type::Prim(PrimType::Bool),
                     span,
                 })
             }

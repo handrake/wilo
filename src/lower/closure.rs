@@ -762,5 +762,11 @@ pub(super) fn collect_free_locals<'a>(
                 collect_free_locals(a, bound, out);
             }
         }
+        TypedExprKind::Implies { .. }
+        | TypedExprKind::Iff { .. }
+        | TypedExprKind::Forall { .. }
+        | TypedExprKind::Exists { .. } => {
+            unreachable!("spec expression must be erased before lowering")
+        }
     }
 }

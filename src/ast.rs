@@ -12,6 +12,7 @@ pub enum PrimType {
     Str,
     Bytes,
     BytesBuilder,
+    SpecInt,
 }
 
 impl PrimType {
@@ -27,6 +28,7 @@ impl PrimType {
             PrimType::Str => "str",
             PrimType::Bytes => "bytes",
             PrimType::BytesBuilder => "bytes-builder",
+            PrimType::SpecInt => "int",
         }
     }
 }
@@ -215,6 +217,22 @@ pub enum Expr {
     Call {
         callee: Box<Spanned<Expr>>,
         args: Vec<Spanned<Expr>>,
+    },
+    Implies {
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
+    Iff {
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
+    Forall {
+        binders: Vec<Param>,
+        body: Box<Spanned<Expr>>,
+    },
+    Exists {
+        binders: Vec<Param>,
+        body: Box<Spanned<Expr>>,
     },
 }
 

@@ -191,6 +191,22 @@ pub enum TypedExprKind {
         callee: Box<TypedExpr>,
         args: Vec<TypedExpr>,
     },
+    Implies {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    Iff {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    Forall {
+        binders: Vec<(String, Type)>,
+        body: Box<TypedExpr>,
+    },
+    Exists {
+        binders: Vec<(String, Type)>,
+        body: Box<TypedExpr>,
+    },
 }
 
 #[derive(Clone)]
@@ -557,6 +573,8 @@ mod tests {
             r#"
             (defn add [x y] (+ x y))
             (defn inc [x] (+ x 1))
+            (defn div2 [x y] (/ x y))
+            (defn rem2 [x] (% x 2))
             (defn lt-fn [x y] (< x y))
             (defn same [x y] (= x y))
             (defn main [] nil)
@@ -565,10 +583,22 @@ mod tests {
         .expect("typecheck");
 
         assert_eq!(typed.defns["add"].scheme.quantified.len(), 1);
-        assert_eq!(typed.defns["add"].scheme.quantified[0].1, Constraint::NUM);
+        assert_eq!(
+            typed.defns["add"].scheme.quantified[0].1,
+            Constraint::SPEC_NUM
+        );
 
         assert_eq!(typed.defns["inc"].scheme.quantified.len(), 1);
-        assert_eq!(typed.defns["inc"].scheme.quantified[0].1, Constraint::INT);
+        assert_eq!(
+            typed.defns["inc"].scheme.quantified[0].1,
+            Constraint::SPEC_INT
+        );
+
+        assert_eq!(typed.defns["div2"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["div2"].scheme.quantified[0].1, Constraint::NUM);
+
+        assert_eq!(typed.defns["rem2"].scheme.quantified.len(), 1);
+        assert_eq!(typed.defns["rem2"].scheme.quantified[0].1, Constraint::INT);
 
         assert_eq!(typed.defns["lt-fn"].scheme.quantified.len(), 1);
         assert_eq!(typed.defns["lt-fn"].scheme.quantified[0].1, Constraint::ORD);

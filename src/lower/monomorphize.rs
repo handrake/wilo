@@ -515,6 +515,12 @@ impl<'a> Lowerer<'a> {
                     })
                 }
             },
+            TypedExprKind::Implies { .. }
+            | TypedExprKind::Iff { .. }
+            | TypedExprKind::Forall { .. }
+            | TypedExprKind::Exists { .. } => {
+                unreachable!("spec expression must be erased before lowering")
+            }
         }
     }
 

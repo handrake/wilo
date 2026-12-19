@@ -84,5 +84,9 @@ fn erase_expr(expr: &mut TypedExpr) {
                 erase_expr(a);
             }
         }
+        TypedExprKind::Implies { .. }
+        | TypedExprKind::Iff { .. }
+        | TypedExprKind::Forall { .. }
+        | TypedExprKind::Exists { .. } => {}
     }
 }
