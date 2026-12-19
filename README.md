@@ -129,6 +129,16 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 3: Termination, Induction, Higher-Order, Refinements & Equivalence (RFC-29 – RFC-36)
+- [RFC-29: Termination Checking and Well-Founded `decreases` Measures (Including Mutual SCCs)](docs/rfcs/rfc-29.md) — Draft
+- [RFC-30: Tail-Recursive `letrec` Loop Invariants and Contracts](docs/rfcs/rfc-30.md) — Draft
+- [RFC-31: Lemmas (`deflemma`), Explicit Proof Blocks (`assert-by`), and Equational `calc` Chains](docs/rfcs/rfc-31.md) — Draft
+- [RFC-32: Structural and Well-Founded Induction Automation (`by-induction`)](docs/rfcs/rfc-32.md) — Draft
+- [RFC-33: Quantifier Triggers (`:pattern`), Opaque Definitions (`opaque` / `reveal`), and Solver Profiling](docs/rfcs/rfc-33.md) — Draft
+- [RFC-34: Higher-Order Function Contracts and Closure Specifications](docs/rfcs/rfc-34.md) — Draft
+- [RFC-35: Liquid-Style Refinement Types (`refine` / `defrefine`) as Post-HM Subtype Obligations](docs/rfcs/rfc-35.md) — Draft
+- [RFC-36: Relational Verification and Refinement Equivalence Proofs (`defequiv`)](docs/rfcs/rfc-36.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
