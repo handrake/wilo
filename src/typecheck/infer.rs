@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Defn, Expr, FieldAccess, FloatWidth, IntWidth, PrimType, Program};
+use crate::ast::{DefSpec, Defn, Expr, FieldAccess, FloatWidth, IntWidth, PrimType, Program};
 use crate::scope::ScopeMap;
 use crate::span::{CompileError, Span, Spanned};
 use crate::types::{Constraint, Scheme, Type, TypeVarId};
 
-use super::scc::{compute_sccs, tarjan_sccs};
+use super::scc::{compute_callable_sccs, tarjan_sccs};
 use super::{
-    Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedContract, TypedDefn,
+    Builtin, CtorKind, EnvEntry, TypeChecker, TypedAdtDef, TypedContract, TypedDefSpec, TypedDefn,
     TypedEnsuresClause, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedMatchArm, TypedPattern,
     TypedProgram, TypedRecordDef, TypedVariantDef, VarState, collect_free_vars, instantiate_scheme,
     subst_type,
@@ -136,6 +136,7 @@ impl TypeChecker {
                     name: rec.name.clone(),
                     type_params: tp_ids,
                     fields,
+                    ghost_fields: rec.fields.iter().map(|f| f.is_ghost).collect(),
                     span: rec.span,
                 },
             );
@@ -191,6 +192,7 @@ impl TypeChecker {
                 typed_variants.push(TypedVariantDef {
                     name: v.name.clone(),
                     fields: vfield_tys,
+                    ghost_fields: v.ghost_fields.clone(),
                     span: v.span,
                 });
             }
@@ -291,7 +293,11 @@ impl TypeChecker {
         self.register_types(program)?;
 
         let mut defn_map: HashMap<String, &Defn> = HashMap::new();
+        let mut spec_map: HashMap<String, &DefSpec> = HashMap::new();
         let mut defn_order = Vec::new();
+        let mut spec_order = Vec::new();
+        let mut all_order = Vec::new();
+
         for defn in &program.defns {
             if Builtin::from_name(&defn.name).is_some() {
                 return Err(CompileError::new(
@@ -315,6 +321,35 @@ impl TypeChecker {
                 ));
             }
             defn_order.push(defn.name.clone());
+            all_order.push(defn.name.clone());
+        }
+
+        for spec in &program.specs {
+            if Builtin::from_name(&spec.name).is_some() {
+                return Err(CompileError::new(
+                    "type",
+                    format!("cannot redefine built-in `{}`", spec.name),
+                    spec.span,
+                ));
+            }
+            if self.ctors.contains_key(&spec.name) {
+                return Err(CompileError::new(
+                    "type",
+                    format!("`defspec {}` collides with data constructor", spec.name),
+                    spec.span,
+                ));
+            }
+            if defn_map.contains_key(&spec.name)
+                || spec_map.insert(spec.name.clone(), spec).is_some()
+            {
+                return Err(CompileError::new(
+                    "type",
+                    format!("duplicate top-level definition `{}`", spec.name),
+                    spec.span,
+                ));
+            }
+            spec_order.push(spec.name.clone());
+            all_order.push(spec.name.clone());
         }
 
         if !defn_map.contains_key("main") {
@@ -326,25 +361,32 @@ impl TypeChecker {
         }
 
         let no_tp = HashMap::new();
-        let sccs = compute_sccs(&defn_order, &defn_map);
+        let sccs = compute_callable_sccs(&all_order, &defn_map, &spec_map);
         let mut typed_defns: HashMap<String, TypedDefn> = HashMap::new();
+        let mut typed_specs: HashMap<String, TypedDefSpec> = HashMap::new();
 
         for scc in sccs {
             let scc_set: HashSet<String> = scc.iter().cloned().collect();
 
-            // Step 1: allocate monomorphic signatures for every defn in this SCC
-            type SccSig = (Vec<(String, Type)>, Type, Type);
+            // Step 1: allocate monomorphic signatures for every defn/defspec in this SCC
+            type SccSig = (Vec<(String, Type)>, Type, Type, bool);
             let mut scc_sigs: HashMap<String, SccSig> = HashMap::new();
             for name in &scc {
-                let defn = defn_map[name];
+                let (ast_params, ast_ret_ty, is_spec, kind_kw) =
+                    if let Some(defn) = defn_map.get(name) {
+                        (&defn.params, defn.ret_ty.as_ref(), false, "defn")
+                    } else {
+                        let spec = spec_map[name];
+                        (&spec.params, Some(&spec.ret_ty), true, "defspec")
+                    };
                 let mut seen_params = HashSet::new();
-                let mut params = Vec::with_capacity(defn.params.len());
-                let mut param_tys = Vec::with_capacity(defn.params.len());
-                for p in &defn.params {
+                let mut params = Vec::with_capacity(ast_params.len());
+                let mut param_tys = Vec::with_capacity(ast_params.len());
+                for p in ast_params {
                     if !seen_params.insert(p.name.clone()) {
                         return Err(CompileError::new(
                             "type",
-                            format!("duplicate parameter `{}` in `defn {}`", p.name, defn.name),
+                            format!("duplicate parameter `{}` in `{kind_kw} {name}`", p.name),
                             p.span,
                         ));
                     }
@@ -355,7 +397,7 @@ impl TypeChecker {
                     param_tys.push(ty.clone());
                     params.push((p.name.clone(), ty));
                 }
-                let ret_ty = match &defn.ret_ty {
+                let ret_ty = match ast_ret_ty {
                     Some(te) => self.lower_type_expr(te, &no_tp)?,
                     None => self.fresh_ty(Constraint::Any),
                 };
@@ -365,33 +407,41 @@ impl TypeChecker {
                     EnvEntry::SameSccDefn {
                         name: name.clone(),
                         ty: fn_ty.clone(),
+                        is_spec,
                     },
                 );
-                scc_sigs.insert(name.clone(), (params, ret_ty, fn_ty));
+                scc_sigs.insert(name.clone(), (params, ret_ty, fn_ty, is_spec));
             }
 
-            // Step 2: typecheck every defn's contract and body in the SCC
+            // Step 2: typecheck every defn/defspec contract and body in the SCC
             let mut raw_bodies: HashMap<String, Vec<TypedExpr>> = HashMap::new();
             let mut raw_contracts: HashMap<String, TypedContract> = HashMap::new();
             for name in &scc {
-                let defn = defn_map[name];
-                let (params, ret_ty, _) = scc_sigs[name].clone();
+                let (params, ret_ty, _, is_spec) = scc_sigs[name].clone();
                 let mut local_env = ScopeMap::new();
                 for (pname, pty) in &params {
                     local_env.insert(pname.clone(), pty.clone());
                 }
-                let typed_contract =
-                    self.check_contract(&defn.contract, &ret_ty, &mut local_env)?;
-                let (typed_body, body_ty) = self.check_body(&defn.body, &mut local_env)?;
-                self.unify(&ret_ty, &body_ty, defn.span)?;
-                raw_contracts.insert(name.clone(), typed_contract);
-                raw_bodies.insert(name.clone(), typed_body);
+                if !is_spec {
+                    let defn = defn_map[name];
+                    let typed_contract =
+                        self.check_contract(&defn.contract, &ret_ty, &mut local_env)?;
+                    let (typed_body, body_ty) = self.check_body(&defn.body, &mut local_env)?;
+                    self.unify(&ret_ty, &body_ty, defn.span)?;
+                    raw_contracts.insert(name.clone(), typed_contract);
+                    raw_bodies.insert(name.clone(), typed_body);
+                } else {
+                    let spec = spec_map[name];
+                    let (typed_body, body_ty) = self.check_body(&spec.body, &mut local_env)?;
+                    self.unify(&ret_ty, &body_ty, spec.span)?;
+                    raw_bodies.insert(name.clone(), typed_body);
+                }
             }
 
-            // Step 3: generalize every defn in the SCC
+            // Step 3: generalize every defn/defspec in the SCC
             let mut scc_schemes: HashMap<String, Scheme> = HashMap::new();
             for name in &scc {
-                let (_, _, fn_ty) = &scc_sigs[name];
+                let (_, _, fn_ty, is_spec) = &scc_sigs[name];
                 let resolved_fn_ty = self.resolve_deep(fn_ty);
                 let mut fvs = Vec::new();
                 collect_free_vars(&resolved_fn_ty, &mut fvs);
@@ -409,38 +459,55 @@ impl TypeChecker {
                     EnvEntry::PolyDefn {
                         name: name.clone(),
                         scheme,
+                        is_spec: *is_spec,
                     },
                 );
             }
 
-            // Step 4: resolve types and patch intra-SCC DefnRef type_args
+            // Step 4: resolve types and patch intra-SCC DefnRef/SpecRef type_args
             for name in &scc {
-                let defn = defn_map[name];
-                let (params, ret_ty, _) = &scc_sigs[name];
+                let (params, ret_ty, _, is_spec) = &scc_sigs[name];
                 let resolved_params = params
                     .iter()
                     .map(|(n, t)| (n.clone(), self.resolve_deep(t)))
                     .collect();
                 let resolved_ret = self.resolve_deep(ret_ty);
-                let mut contract = raw_contracts.remove(name).unwrap();
-                self.finalize_contract(&mut contract, &scc_set, &scc_schemes);
                 let mut body = raw_bodies.remove(name).unwrap();
                 for expr in &mut body {
                     self.finalize_expr(expr, &scc_set, &scc_schemes);
                 }
-                typed_defns.insert(
-                    name.clone(),
-                    TypedDefn {
-                        name: name.clone(),
-                        effect: defn.effect,
-                        scheme: scc_schemes[name].clone(),
-                        params: resolved_params,
-                        ret_ty: resolved_ret,
-                        contract,
-                        body,
-                        span: defn.span,
-                    },
-                );
+                if !is_spec {
+                    let defn = defn_map[name];
+                    let mut contract = raw_contracts.remove(name).unwrap();
+                    self.finalize_contract(&mut contract, &scc_set, &scc_schemes);
+                    typed_defns.insert(
+                        name.clone(),
+                        TypedDefn {
+                            name: name.clone(),
+                            effect: defn.effect,
+                            scheme: scc_schemes[name].clone(),
+                            params: resolved_params,
+                            ghost_params: defn.params.iter().map(|p| p.is_ghost).collect(),
+                            ret_ty: resolved_ret,
+                            contract,
+                            body,
+                            span: defn.span,
+                        },
+                    );
+                } else {
+                    let spec = spec_map[name];
+                    typed_specs.insert(
+                        name.clone(),
+                        TypedDefSpec {
+                            name: name.clone(),
+                            scheme: scc_schemes[name].clone(),
+                            params: resolved_params,
+                            ret_ty: resolved_ret,
+                            body,
+                            span: spec.span,
+                        },
+                    );
+                }
             }
         }
 
@@ -470,6 +537,8 @@ impl TypeChecker {
             adts: self.adts.clone(),
             defns: typed_defns,
             defn_order,
+            specs: typed_specs,
+            spec_order,
             var_constraints,
         })
     }
@@ -489,7 +558,8 @@ impl TypeChecker {
             | TypedExprKind::StrLit(_)
             | TypedExprKind::NilLit
             | TypedExprKind::LocalVar(_) => {}
-            TypedExprKind::DefnRef { name, type_args } => {
+            TypedExprKind::DefnRef { name, type_args }
+            | TypedExprKind::SpecRef { name, type_args } => {
                 if scc_set.contains(name) {
                     let scheme = &scc_schemes[name];
                     *type_args = scheme
@@ -602,6 +672,18 @@ impl TypeChecker {
                     *ty = self.resolve_deep(ty);
                 }
                 self.finalize_expr(body, scc_set, scc_schemes);
+            }
+            TypedExprKind::Ghost(inner) => {
+                self.finalize_expr(inner, scc_set, scc_schemes);
+            }
+            TypedExprKind::LetGhost { bindings, body } => {
+                for (_, ty, init) in bindings.iter_mut() {
+                    *ty = self.resolve_deep(ty);
+                    self.finalize_expr(init, scc_set, scc_schemes);
+                }
+                for e in body.iter_mut() {
+                    self.finalize_expr(e, scc_set, scc_schemes);
+                }
             }
         }
     }
@@ -1216,6 +1298,40 @@ impl TypeChecker {
                     span,
                 })
             }
+            Expr::Ghost(inner) => {
+                let ti = self.check_expr(inner, env)?;
+                let ty = ti.ty.clone();
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Ghost(Box::new(ti)),
+                    ty,
+                    span,
+                })
+            }
+            Expr::LetGhost { bindings, body } => {
+                let mut inner_env = env.enter();
+                let mut typed_bindings = Vec::with_capacity(bindings.len());
+                for b in bindings {
+                    let tval = self.check_expr(&b.value, &mut inner_env)?;
+                    let bty = if let Some(ann) = &b.ty {
+                        let expected = self.lower_type_expr(ann, &no_tp)?;
+                        self.unify(&expected, &tval.ty, b.span)?;
+                        expected
+                    } else {
+                        tval.ty.clone()
+                    };
+                    inner_env.insert(b.name.clone(), bty.clone());
+                    typed_bindings.push((b.name.clone(), bty, tval));
+                }
+                let (typed_body, last_ty) = self.check_body(body, &mut inner_env)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::LetGhost {
+                        bindings: typed_bindings,
+                        body: typed_body,
+                    },
+                    ty: last_ty,
+                    span,
+                })
+            }
         }
     }
 
@@ -1234,20 +1350,38 @@ impl TypeChecker {
         }
         if let Some(entry) = self.global_env.get(name) {
             match entry {
-                EnvEntry::SameSccDefn { name, ty } => Ok(TypedExpr {
-                    kind: TypedExprKind::DefnRef {
-                        name: name.clone(),
-                        type_args: vec![],
+                EnvEntry::SameSccDefn { name, ty, is_spec } => Ok(TypedExpr {
+                    kind: if *is_spec {
+                        TypedExprKind::SpecRef {
+                            name: name.clone(),
+                            type_args: vec![],
+                        }
+                    } else {
+                        TypedExprKind::DefnRef {
+                            name: name.clone(),
+                            type_args: vec![],
+                        }
                     },
                     ty: ty.clone(),
                     span,
                 }),
-                EnvEntry::PolyDefn { name, scheme } => {
+                EnvEntry::PolyDefn {
+                    name,
+                    scheme,
+                    is_spec,
+                } => {
                     let (ty, type_args) = instantiate_scheme(&mut self.vars, scheme);
                     Ok(TypedExpr {
-                        kind: TypedExprKind::DefnRef {
-                            name: name.clone(),
-                            type_args,
+                        kind: if *is_spec {
+                            TypedExprKind::SpecRef {
+                                name: name.clone(),
+                                type_args,
+                            }
+                        } else {
+                            TypedExprKind::DefnRef {
+                                name: name.clone(),
+                                type_args,
+                            }
                         },
                         ty,
                         span,

@@ -1,7 +1,7 @@
 use crate::ast::{
-    AdtDef, Contract, Defn, EffectAnnotation, EnsuresClause, Expr, FieldAccess, LetBinding,
-    LetRecBinding, MatchArm, Param, Pattern, PrimType, Program, RecordDef, RecordField, TypeExpr,
-    VariantDef,
+    AdtDef, Contract, DefSpec, Defn, EffectAnnotation, EnsuresClause, Expr, FieldAccess,
+    LetBinding, LetRecBinding, MatchArm, Param, Pattern, PrimType, Program, RecordDef, RecordField,
+    TypeExpr, VariantDef,
 };
 use crate::lexer::Token;
 use crate::macro_expand;
@@ -92,21 +92,24 @@ impl Parser {
         let mut records = Vec::new();
         let mut adts = Vec::new();
         let mut defns = Vec::new();
+        let mut specs = Vec::new();
         while self.peek().is_some() {
             let open = self.expect_token(
                 Token::LParen,
-                "`(` to start top-level `defn`, `defrecord`, or `deftype`",
+                "`(` to start top-level `defn`, `defspec`, `defrecord`, or `deftype`",
             )?;
-            let (kw, kw_span) = self.expect_ident("`defn`, `defrecord`, or `deftype`")?;
+            let (kw, kw_span) =
+                self.expect_ident("`defn`, `defspec`, `defrecord`, or `deftype`")?;
             match kw.as_str() {
                 "defn" => defns.push(self.parse_defn_rest(open)?),
+                "defspec" => specs.push(self.parse_defspec_rest(open)?),
                 "defrecord" => records.push(self.parse_defrecord_rest(open)?),
                 "deftype" => adts.push(self.parse_deftype_rest(open)?),
                 _ => {
                     return Err(CompileError::new(
                         "parse",
                         format!(
-                            "expected top-level `defn`, `defrecord`, or `deftype`, found `{kw}`"
+                            "expected top-level `defn`, `defspec`, `defrecord`, or `deftype`, found `{kw}`"
                         ),
                         kw_span,
                     ));
@@ -117,6 +120,38 @@ impl Parser {
             records,
             adts,
             defns,
+            specs,
+        })
+    }
+
+    fn parse_defspec_rest(&mut self, open: Span) -> Result<DefSpec, CompileError> {
+        let (name, _) = self.expect_ident("spec function name")?;
+        let params = self.parse_params()?;
+        let Some(ret_ty) = self.parse_optional_ret_ty()? else {
+            return Err(CompileError::new(
+                "parse",
+                format!("`defspec {name}` requires an explicit `-> RetType` annotation"),
+                open,
+            ));
+        };
+        let mut body = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            body.push(self.parse_expr()?);
+        }
+        if body.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                format!("`defspec {name}` requires at least one body expression"),
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `defspec`")?;
+        Ok(DefSpec {
+            name,
+            params,
+            ret_ty,
+            body,
+            span: open.merge(close),
         })
     }
 
@@ -306,16 +341,35 @@ impl Parser {
         Ok(params)
     }
 
+    fn parse_maybe_ghost_type_expr(&mut self) -> Result<(TypeExpr, bool), CompileError> {
+        if matches!(
+            self.tokens.get(self.pos).map(|t| &t.node),
+            Some(Token::LParen)
+        ) && matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.node),
+            Some(Token::Ident(s)) if s == "ghost"
+        ) {
+            self.next(); // (
+            self.next(); // ghost
+            let inner = self.parse_type_expr()?;
+            self.expect_token(Token::RParen, "`)` to close `(ghost T)` type annotation")?;
+            Ok((inner, true))
+        } else {
+            Ok((self.parse_type_expr()?, false))
+        }
+    }
+
     fn parse_record_fields(&mut self) -> Result<Vec<RecordField>, CompileError> {
         self.expect_token(Token::LBracket, "`[` for record fields")?;
         let mut fields = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
             let caret = self.expect_token(Token::Caret, "`^Type` annotation for record field")?;
-            let ty = self.parse_type_expr()?;
+            let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
             let (name, name_span) = self.expect_ident("record field name")?;
             fields.push(RecordField {
                 name,
                 ty,
+                is_ghost,
                 span: caret.merge(name_span),
             });
         }
@@ -336,13 +390,31 @@ impl Parser {
             let v_open = self.expect_token(Token::LParen, "`(` to start variant")?;
             let (vname, _) = self.expect_ident("variant constructor name")?;
             let mut vfields = Vec::new();
+            let mut ghost_fields = Vec::new();
             while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
-                vfields.push(self.parse_type_expr()?);
+                if matches!(self.peek_kind(), Some(Token::Caret)) {
+                    let caret = self.next().unwrap().span;
+                    let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
+                    if !is_ghost {
+                        return Err(CompileError::new(
+                            "parse",
+                            "unexpected `^` in variant field; use `^(ghost T)` for ghost fields or plain `T` for runtime fields",
+                            caret,
+                        ));
+                    }
+                    vfields.push(ty);
+                    ghost_fields.push(true);
+                } else {
+                    let (ty, is_ghost) = self.parse_maybe_ghost_type_expr()?;
+                    vfields.push(ty);
+                    ghost_fields.push(is_ghost);
+                }
             }
             let v_close = self.expect_token(Token::RParen, "`)` to close variant")?;
             variants.push(VariantDef {
                 name: vname,
                 fields: vfields,
+                ghost_fields,
                 span: v_open.merge(v_close),
             });
         }
@@ -366,16 +438,21 @@ impl Parser {
         self.expect_token(Token::LBracket, "`[` for parameter list")?;
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
-            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+            let (ty, is_ghost, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
                 let caret = self.next().unwrap().span;
-                let t = self.parse_type_expr()?;
-                (Some(t), Some(caret))
+                let (t, ghost) = self.parse_maybe_ghost_type_expr()?;
+                (Some(t), ghost, Some(caret))
             } else {
-                (None, None)
+                (None, false, None)
             };
             let (name, name_span) = self.expect_ident("parameter name")?;
             let span = ty_start.map_or(name_span, |s| s.merge(name_span));
-            params.push(Param { name, ty, span });
+            params.push(Param {
+                name,
+                ty,
+                is_ghost,
+                span,
+            });
         }
         self.expect_token(Token::RBracket, "`]` to close parameter list")?;
         Ok(params)
@@ -591,7 +668,15 @@ impl Parser {
                     self.next();
                     return self.parse_quantifier(open, "exists", false);
                 }
-                "defn" | "defrecord" | "deftype" => {
+                "let-ghost" => {
+                    self.next();
+                    return self.parse_let_ghost(open);
+                }
+                "ghost" => {
+                    self.next();
+                    return self.parse_ghost_expr(open);
+                }
+                "defn" | "defspec" | "defrecord" | "deftype" => {
                     let sp = self.next().unwrap().span;
                     return Err(CompileError::new(
                         "parse",
@@ -1070,6 +1155,64 @@ impl Parser {
             }
         };
         Ok(Spanned::new(node, open.merge(close)))
+    }
+
+    fn parse_ghost_expr(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        let inner = self.parse_expr()?;
+        if !matches!(self.peek_kind(), Some(Token::RParen)) {
+            let sp = self.peek().map_or(self.eof_span(), |t| t.span);
+            return Err(CompileError::new(
+                "parse",
+                "`ghost` expects exactly 1 expression",
+                open.merge(sp),
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `ghost`")?;
+        Ok(Spanned::new(
+            Expr::Ghost(Box::new(inner)),
+            open.merge(close),
+        ))
+    }
+
+    fn parse_let_ghost(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {
+        self.expect_token(Token::LBracket, "`[` for `let-ghost` bindings")?;
+        let mut bindings = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RBracket) | None) {
+            let (ty, ty_start) = if matches!(self.peek_kind(), Some(Token::Caret)) {
+                let caret = self.next().unwrap().span;
+                let t = self.parse_type_expr()?;
+                (Some(t), Some(caret))
+            } else {
+                (None, None)
+            };
+            let (name, name_span) = self.expect_ident("binding name in `let-ghost`")?;
+            let value = self.parse_expr()?;
+            let span = ty_start.unwrap_or(name_span).merge(value.span);
+            bindings.push(LetBinding {
+                name,
+                ty,
+                value,
+                span,
+            });
+        }
+        self.expect_token(Token::RBracket, "`]` to close `let-ghost` bindings")?;
+
+        let mut body = Vec::new();
+        while !matches!(self.peek_kind(), Some(Token::RParen) | None) {
+            body.push(self.parse_expr()?);
+        }
+        if body.is_empty() {
+            return Err(CompileError::new(
+                "parse",
+                "`let-ghost` requires at least one body expression",
+                open,
+            ));
+        }
+        let close = self.expect_token(Token::RParen, "`)` to close `let-ghost`")?;
+        Ok(Spanned::new(
+            Expr::LetGhost { bindings, body },
+            open.merge(close),
+        ))
     }
 
     fn parse_if(&mut self, open: Span) -> Result<Spanned<Expr>, CompileError> {

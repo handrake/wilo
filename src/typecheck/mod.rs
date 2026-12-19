@@ -16,6 +16,7 @@ pub struct TypedRecordDef {
     pub name: String,
     pub type_params: Vec<TypeVarId>,
     pub fields: Vec<(String, Type)>,
+    pub ghost_fields: Vec<bool>,
     pub span: Span,
 }
 
@@ -23,6 +24,7 @@ pub struct TypedRecordDef {
 pub struct TypedVariantDef {
     pub name: String,
     pub fields: Vec<Type>,
+    pub ghost_fields: Vec<bool>,
     pub span: Span,
 }
 
@@ -35,11 +37,23 @@ pub struct TypedAdtDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypedDefSpec {
+    pub name: String,
+    pub scheme: Scheme,
+    pub params: Vec<(String, Type)>,
+    pub ret_ty: Type,
+    pub body: Vec<TypedExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub records: HashMap<String, TypedRecordDef>,
     pub adts: HashMap<String, TypedAdtDef>,
     pub defns: HashMap<String, TypedDefn>,
     pub defn_order: Vec<String>,
+    pub specs: HashMap<String, TypedDefSpec>,
+    pub spec_order: Vec<String>,
     pub var_constraints: HashMap<TypeVarId, Constraint>,
 }
 
@@ -62,6 +76,7 @@ pub struct TypedDefn {
     pub effect: Option<EffectAnnotation>,
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
+    pub ghost_params: Vec<bool>,
     pub ret_ty: Type,
     pub contract: TypedContract,
     pub body: Vec<TypedExpr>,
@@ -138,6 +153,10 @@ pub enum TypedExprKind {
         name: String,
         type_args: Vec<Type>,
     },
+    SpecRef {
+        name: String,
+        type_args: Vec<Type>,
+    },
     BuiltinRef {
         builtin: Builtin,
         type_args: Vec<Type>,
@@ -207,6 +226,11 @@ pub enum TypedExprKind {
         binders: Vec<(String, Type)>,
         body: Box<TypedExpr>,
     },
+    Ghost(Box<TypedExpr>),
+    LetGhost {
+        bindings: Vec<(String, Type, TypedExpr)>,
+        body: Vec<TypedExpr>,
+    },
 }
 
 #[derive(Clone)]
@@ -229,9 +253,20 @@ pub(super) enum CtorKind {
 
 #[derive(Clone)]
 pub(super) enum EnvEntry {
-    SameSccDefn { name: String, ty: Type },
-    PolyDefn { name: String, scheme: Scheme },
-    Ctor { kind: CtorKind, scheme: Scheme },
+    SameSccDefn {
+        name: String,
+        ty: Type,
+        is_spec: bool,
+    },
+    PolyDefn {
+        name: String,
+        scheme: Scheme,
+        is_spec: bool,
+    },
+    Ctor {
+        kind: CtorKind,
+        scheme: Scheme,
+    },
 }
 
 pub fn typecheck(program: &Program) -> Result<TypedProgram, CompileError> {

@@ -175,6 +175,8 @@ pub fn builtin_effect(
 /// Runs SCC-ordered effect inference and validates all `^pure` / `^total` annotations.
 pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileError> {
     let mut deps: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_order: Vec<String> =
+        Vec::with_capacity(program.defn_order.len() + program.spec_order.len());
     for name in &program.defn_order {
         let defn = &program.defns[name];
         let mut refs = Vec::new();
@@ -182,9 +184,19 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
             collect_defn_refs(expr, &mut refs);
         }
         deps.insert(name.clone(), refs);
+        all_order.push(name.clone());
+    }
+    for name in &program.spec_order {
+        let spec = &program.specs[name];
+        let mut refs = Vec::new();
+        for expr in &spec.body {
+            collect_defn_refs(expr, &mut refs);
+        }
+        deps.insert(name.clone(), refs);
+        all_order.push(name.clone());
     }
 
-    let sccs = tarjan_sccs(&program.defn_order, &deps);
+    let sccs = tarjan_sccs(&all_order, &deps);
     let mut defn_effects: HashMap<String, Effect> = HashMap::new();
     let mut recursive_defns: HashSet<String> = HashSet::new();
 
@@ -207,14 +219,18 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
         for _ in 0..4 {
             let mut changed = false;
             for name in &scc {
-                let defn = &program.defns[name];
+                let (params, body) = if let Some(defn) = program.defns.get(name) {
+                    (&defn.params, &defn.body)
+                } else {
+                    let spec = &program.specs[name];
+                    (&spec.params, &spec.body)
+                };
                 let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
-                for (pname, _) in &defn.params {
-                    // Parameters of function type have unknown (conservatively Effectful) latent effect.
+                for (pname, _) in params {
                     locals.insert(pname.clone(), None);
                 }
                 let mut eff = initial;
-                for expr in &defn.body {
+                for expr in body {
                     let res =
                         infer_expr(expr, &defn_effects, &program.var_constraints, &mut locals);
                     eff = eff.join(res.effect);
@@ -229,53 +245,92 @@ pub fn check_effects(program: &TypedProgram) -> Result<EffectSummary, CompileErr
             }
         }
 
-        // Validate annotations on each defn and nested letrec in this SCC.
+        // Validate annotations and purity on each defn/defspec in this SCC.
         for name in &scc {
-            let defn = &program.defns[name];
-            let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
-            for (pname, _) in &defn.params {
-                locals.insert(pname.clone(), None);
-            }
-            let mut first_effectful: Option<(Span, String)> = None;
-            for expr in &defn.body {
-                validate_letrec_annotations(
-                    expr,
-                    &defn_effects,
-                    &program.var_constraints,
-                    &mut locals,
-                )?;
-                let res = infer_expr(expr, &defn_effects, &program.var_constraints, &mut locals);
-                if first_effectful.is_none() {
-                    first_effectful = res.first_effectful;
+            if let Some(defn) = program.defns.get(name) {
+                let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+                for (pname, _) in &defn.params {
+                    locals.insert(pname.clone(), None);
                 }
-            }
+                let mut first_effectful: Option<(Span, String)> = None;
+                for expr in &defn.body {
+                    validate_letrec_annotations(
+                        expr,
+                        &defn_effects,
+                        &program.var_constraints,
+                        &mut locals,
+                    )?;
+                    let res =
+                        infer_expr(expr, &defn_effects, &program.var_constraints, &mut locals);
+                    if first_effectful.is_none() {
+                        first_effectful = res.first_effectful;
+                    }
+                }
 
-            // Validate contract purity for this defn.
-            validate_contract_purity(
-                &defn.contract,
-                &format!("`defn {name}`"),
-                &defn_effects,
-                &program.var_constraints,
-                &mut locals,
-            )?;
-
-            if let Some(ann) = defn.effect {
+                if let Some(ann) = defn.effect {
+                    if defn_effects[name] == Effect::Effectful {
+                        let ann_str = match ann {
+                            EffectAnnotation::Pure => "^pure",
+                            EffectAnnotation::Total => "^total",
+                        };
+                        let (span, detail) = first_effectful.unwrap_or_else(|| {
+                            (defn.span, "performs an effectful operation".to_string())
+                        });
+                        return Err(CompileError::new(
+                            "effects",
+                            format!("`{name}` is annotated `{ann_str}`, but {detail}"),
+                            span,
+                        ));
+                    }
+                }
+            } else if let Some(spec) = program.specs.get(name) {
+                let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+                for (pname, _) in &spec.params {
+                    locals.insert(pname.clone(), None);
+                }
+                let mut first_effectful: Option<(Span, String)> = None;
+                for expr in &spec.body {
+                    validate_letrec_annotations(
+                        expr,
+                        &defn_effects,
+                        &program.var_constraints,
+                        &mut locals,
+                    )?;
+                    let res =
+                        infer_expr(expr, &defn_effects, &program.var_constraints, &mut locals);
+                    if first_effectful.is_none() {
+                        first_effectful = res.first_effectful;
+                    }
+                }
                 if defn_effects[name] == Effect::Effectful {
-                    let ann_str = match ann {
-                        EffectAnnotation::Pure => "^pure",
-                        EffectAnnotation::Total => "^total",
-                    };
                     let (span, detail) = first_effectful.unwrap_or_else(|| {
-                        (defn.span, "performs an effectful operation".to_string())
+                        (spec.span, "performs an effectful operation".to_string())
                     });
                     return Err(CompileError::new(
                         "effects",
-                        format!("`{name}` is annotated `{ann_str}`, but {detail}"),
+                        format!("`defspec {name}` must be pure, but {detail}"),
                         span,
                     ));
                 }
             }
         }
+    }
+
+    // Validate contract purity after all SCCs have converged so contracts may
+    // reference any `defn` or `defspec` regardless of SCC order.
+    for name in &program.defn_order {
+        let defn = &program.defns[name];
+        let mut locals: ScopeMap<String, Option<Effect>> = ScopeMap::new();
+        for (pname, _) in &defn.params {
+            locals.insert(pname.clone(), None);
+        }
+        validate_contract_purity(
+            &defn.contract,
+            &format!("`defn {name}`"),
+            &defn_effects,
+            &program.var_constraints,
+            &mut locals,
+        )?;
     }
 
     Ok(EffectSummary {
@@ -350,7 +405,7 @@ fn infer_expr(
             first_effectful: None,
         },
 
-        TypedExprKind::DefnRef { name, .. } => ExprEffect {
+        TypedExprKind::DefnRef { name, .. } | TypedExprKind::SpecRef { name, .. } => ExprEffect {
             effect: Effect::PureTotal,
             latent: defn_effects.get(name).copied(),
             first_effectful: None,
@@ -534,7 +589,7 @@ fn infer_expr(
                         }
                     }
                 }
-                TypedExprKind::DefnRef { name, .. } => {
+                TypedExprKind::DefnRef { name, .. } | TypedExprKind::SpecRef { name, .. } => {
                     let f_eff = defn_effects.get(name).copied().unwrap_or(Effect::Effectful);
                     acc.effect = acc.effect.join(f_eff);
                     if f_eff == Effect::Effectful && acc.first_effectful.is_none() {
@@ -581,6 +636,31 @@ fn infer_expr(
             }
             let mut acc = infer_expr(body, defn_effects, var_constraints, &mut q_locals);
             acc.latent = None;
+            acc
+        }
+
+        TypedExprKind::Ghost(inner) => {
+            let mut acc = infer_expr(inner, defn_effects, var_constraints, locals);
+            acc.latent = None;
+            acc
+        }
+
+        TypedExprKind::LetGhost { bindings, body } => {
+            let mut acc = ExprEffect::pure_total();
+            let mut inner = locals.enter();
+            for (name, _, val) in bindings {
+                let r = infer_expr(val, defn_effects, var_constraints, &mut inner);
+                let lat = r.latent;
+                acc.merge(r);
+                inner.insert(name.clone(), lat);
+            }
+            let mut last_latent = None;
+            for e in body {
+                let r = infer_expr(e, defn_effects, var_constraints, &mut inner);
+                last_latent = r.latent;
+                acc.merge(r);
+            }
+            acc.latent = last_latent;
             acc
         }
     }
@@ -660,6 +740,7 @@ fn validate_letrec_annotations(
         | TypedExprKind::NilLit
         | TypedExprKind::LocalVar(_)
         | TypedExprKind::DefnRef { .. }
+        | TypedExprKind::SpecRef { .. }
         | TypedExprKind::BuiltinRef { .. }
         | TypedExprKind::RecordCtorRef { .. }
         | TypedExprKind::VariantCtorRef { .. } => Ok(()),
@@ -780,6 +861,42 @@ fn validate_letrec_annotations(
             }
             validate_letrec_annotations(body, defn_effects, var_constraints, &mut q_locals)
         }
+        TypedExprKind::Ghost(inner) => {
+            let res = infer_expr(inner, defn_effects, var_constraints, locals);
+            if res.effect == Effect::Effectful {
+                let (span, detail) = res
+                    .first_effectful
+                    .unwrap_or_else(|| (inner.span, "performs an effectful operation".to_string()));
+                return Err(CompileError::new(
+                    "effects",
+                    format!("`ghost` expression must be pure, but {detail}"),
+                    span,
+                ));
+            }
+            validate_letrec_annotations(inner, defn_effects, var_constraints, locals)
+        }
+        TypedExprKind::LetGhost { bindings, body } => {
+            let mut inner = locals.enter();
+            for (name, _, val) in bindings {
+                let res = infer_expr(val, defn_effects, var_constraints, &mut inner);
+                if res.effect == Effect::Effectful {
+                    let (span, detail) = res.first_effectful.unwrap_or_else(|| {
+                        (val.span, "performs an effectful operation".to_string())
+                    });
+                    return Err(CompileError::new(
+                        "effects",
+                        format!("`let-ghost` binding `{name}` must be pure, but {detail}"),
+                        span,
+                    ));
+                }
+                validate_letrec_annotations(val, defn_effects, var_constraints, &mut inner)?;
+                inner.insert(name.clone(), res.latent);
+            }
+            for e in body {
+                validate_letrec_annotations(e, defn_effects, var_constraints, &mut inner)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -853,7 +970,7 @@ fn bind_pattern_locals(
 
 fn collect_defn_refs(expr: &TypedExpr, out: &mut Vec<String>) {
     match &expr.kind {
-        TypedExprKind::DefnRef { name, .. } => {
+        TypedExprKind::DefnRef { name, .. } | TypedExprKind::SpecRef { name, .. } => {
             if !out.contains(name) {
                 out.push(name.clone());
             }
@@ -926,8 +1043,18 @@ fn collect_defn_refs(expr: &TypedExpr, out: &mut Vec<String>) {
             collect_defn_refs(lhs, out);
             collect_defn_refs(rhs, out);
         }
-        TypedExprKind::Forall { body, .. } | TypedExprKind::Exists { body, .. } => {
+        TypedExprKind::Forall { body, .. }
+        | TypedExprKind::Exists { body, .. }
+        | TypedExprKind::Ghost(body) => {
             collect_defn_refs(body, out);
+        }
+        TypedExprKind::LetGhost { bindings, body } => {
+            for (_, _, val) in bindings {
+                collect_defn_refs(val, out);
+            }
+            for e in body {
+                collect_defn_refs(e, out);
+            }
         }
     }
 }

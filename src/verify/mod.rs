@@ -438,6 +438,7 @@ fn collect_expr_obligations(
         | TypedExprKind::NilLit
         | TypedExprKind::LocalVar(_)
         | TypedExprKind::DefnRef { .. }
+        | TypedExprKind::SpecRef { .. }
         | TypedExprKind::BuiltinRef { .. }
         | TypedExprKind::RecordCtorRef { .. }
         | TypedExprKind::VariantCtorRef { .. } => {}
@@ -545,8 +546,18 @@ fn collect_expr_obligations(
             collect_expr_obligations(program, fn_name, lhs, solver, out);
             collect_expr_obligations(program, fn_name, rhs, solver, out);
         }
-        TypedExprKind::Forall { body, .. } | TypedExprKind::Exists { body, .. } => {
+        TypedExprKind::Forall { body, .. }
+        | TypedExprKind::Exists { body, .. }
+        | TypedExprKind::Ghost(body) => {
             collect_expr_obligations(program, fn_name, body, solver, out);
+        }
+        TypedExprKind::LetGhost { bindings, body } => {
+            for (_, _, val) in bindings {
+                collect_expr_obligations(program, fn_name, val, solver, out);
+            }
+            for e in body {
+                collect_expr_obligations(program, fn_name, e, solver, out);
+            }
         }
     }
 }

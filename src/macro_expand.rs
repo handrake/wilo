@@ -718,7 +718,7 @@ impl Expander {
             SExprKind::List(items) => {
                 let head = items.first().and_then(SExpr::as_ident).map(str::to_string);
                 match head.as_deref() {
-                    Some("let") => {
+                    Some("let" | "let-ghost") => {
                         let mut inner = renames.enter();
                         if let Some(bind_sexpr) = items.get_mut(1)
                             && let SExprKind::Vector(bind_items) = &mut bind_sexpr.kind
@@ -823,6 +823,27 @@ impl Expander {
                             mark,
                             &mut inner,
                         );
+                    }
+                    Some("defspec") => {
+                        let mut inner = renames.enter();
+                        if let Some(param_sexpr) = items.get_mut(2)
+                            && let SExprKind::Vector(param_items) = &mut param_sexpr.kind
+                        {
+                            self.rename_param_vector(param_items, mark, &mut inner);
+                        }
+                        let body_start = if items.get(3).and_then(SExpr::as_ident) == Some("->") {
+                            5
+                        } else {
+                            3
+                        };
+                        for e in items.get_mut(body_start..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, &mut inner);
+                        }
+                    }
+                    Some("ghost") => {
+                        for e in items.get_mut(1..).unwrap_or(&mut []) {
+                            self.apply_hygiene(e, mark, renames);
+                        }
                     }
                     Some("forall" | "exists") => {
                         let mut inner = renames.enter();

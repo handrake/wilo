@@ -58,6 +58,7 @@ pub enum TypeExpr {
 pub struct Param {
     pub name: String,
     pub ty: Option<TypeExpr>,
+    pub is_ghost: bool,
     pub span: Span,
 }
 
@@ -105,6 +106,7 @@ pub struct LetRecBinding {
 pub struct RecordField {
     pub name: String,
     pub ty: TypeExpr,
+    pub is_ghost: bool,
     pub span: Span,
 }
 
@@ -120,6 +122,7 @@ pub struct RecordDef {
 pub struct VariantDef {
     pub name: String,
     pub fields: Vec<TypeExpr>,
+    pub ghost_fields: Vec<bool>,
     pub span: Span,
 }
 
@@ -138,6 +141,15 @@ pub struct Defn {
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
     pub contract: Contract,
+    pub body: Vec<Spanned<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefSpec {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
     pub body: Vec<Spanned<Expr>>,
     pub span: Span,
 }
@@ -234,6 +246,11 @@ pub enum Expr {
         binders: Vec<Param>,
         body: Box<Spanned<Expr>>,
     },
+    Ghost(Box<Spanned<Expr>>),
+    LetGhost {
+        bindings: Vec<LetBinding>,
+        body: Vec<Spanned<Expr>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,4 +258,5 @@ pub struct Program {
     pub records: Vec<RecordDef>,
     pub adts: Vec<AdtDef>,
     pub defns: Vec<Defn>,
+    pub specs: Vec<DefSpec>,
 }
