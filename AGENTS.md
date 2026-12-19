@@ -30,6 +30,11 @@ Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.
   wasmtime run -W gc=y,function-references=y,tail-call=y <file.wat>
   ```
 - Integration tests in `tests/` automatically execute generated `.wat` when `wasmtime` is installed on `PATH`.
+- Core compiler kernels include zero-dependency `#[cfg(kani)]` bounded model checking proofs (RFC-85). When `cargo-kani` is installed, run all proofs locally with:
+  ```sh
+  cargo kani
+  ```
+  Or verify a single harness with `cargo kani --harness <name>`. Standard `cargo check`, `cargo clippy`, and `cargo test` work identically without Kani installed.
 
 ## Git Workflow & Commits
 
