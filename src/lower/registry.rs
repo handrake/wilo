@@ -9,6 +9,38 @@ use super::{
     MAX_TYPE_EXPANSION_DEPTH, RecordId, SigId, StrLitId, SubtypeId, TupleId, WasmValType,
 };
 
+/// Bounded recursion-depth counter guarding generic type interning against
+/// runaway expansion (e.g. non-regular recursive types).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TypeDepthCounter {
+    depth: usize,
+}
+
+impl TypeDepthCounter {
+    pub(super) const fn new() -> Self {
+        Self { depth: 0 }
+    }
+
+    pub(super) fn try_enter(&mut self) -> Result<usize, ()> {
+        if self.depth >= MAX_TYPE_EXPANSION_DEPTH {
+            return Err(());
+        }
+        let prev = self.depth;
+        self.depth = prev + 1;
+        Ok(prev)
+    }
+
+    pub(super) fn exit(&mut self, prev: usize) {
+        debug_assert_eq!(self.depth, prev + 1);
+        self.depth = prev;
+    }
+
+    #[cfg(kani)]
+    fn depth(&self) -> usize {
+        self.depth
+    }
+}
+
 impl<'a> Lowerer<'a> {
     pub(super) fn intern_closure_sig(
         &mut self,
@@ -119,17 +151,22 @@ impl<'a> Lowerer<'a> {
         Ok(id)
     }
 
-    fn check_type_depth(&self, name: &str, span: Span) -> Result<(), CompileError> {
-        if self.type_depth >= MAX_TYPE_EXPANSION_DEPTH {
-            return Err(CompileError::new(
+    fn with_type_depth<T, F>(&mut self, name: &str, span: Span, f: F) -> Result<T, CompileError>
+    where
+        F: FnOnce(&mut Self) -> Result<T, CompileError>,
+    {
+        let prev = self.type_depth.try_enter().map_err(|()| {
+            CompileError::new(
                 "lower",
                 format!(
                     "type monomorphization exceeded maximum depth ({MAX_TYPE_EXPANSION_DEPTH}) while lowering `{name}`"
                 ),
                 span,
-            ));
-        }
-        Ok(())
+            )
+        })?;
+        let res = f(self);
+        self.type_depth.exit(prev);
+        res
     }
 
     pub(super) fn intern_record(
@@ -142,29 +179,29 @@ impl<'a> Lowerer<'a> {
             return Ok(id);
         }
         let rec_def = &self.program.records[name];
-        self.check_type_depth(name, rec_def.span)?;
-        let id = RecordId(self.records.len());
-        self.records.push(LoweredRecord {
-            id,
-            name: sanitize_wat_ident(name),
-            fields: Vec::new(),
-            field_map: Vec::new(),
-        });
-        // Insert before lowering fields so recursive records terminate cleanly.
-        self.record_intern.insert(key, id);
+        let rec_span = rec_def.span;
+        let id = self.with_type_depth(name, rec_span, |this| {
+            let rec_def = &this.program.records[name];
+            let id = RecordId(this.records.len());
+            this.records.push(LoweredRecord {
+                id,
+                name: sanitize_wat_ident(name),
+                fields: Vec::new(),
+                field_map: Vec::new(),
+            });
+            // Insert before lowering fields so recursive records terminate cleanly.
+            this.record_intern.insert(key, id);
 
-        let mut subst = HashMap::new();
-        for (&tv, ct) in rec_def.type_params.iter().zip(type_args.iter()) {
-            subst.insert(tv, ct.clone());
-        }
+            let mut subst = HashMap::new();
+            for (&tv, ct) in rec_def.type_params.iter().zip(type_args.iter()) {
+                subst.insert(tv, ct.clone());
+            }
 
-        self.type_depth += 1;
-        let res = (|| {
             let mut fields = Vec::new();
             let mut field_map = Vec::with_capacity(rec_def.fields.len());
             for (_, fty) in &rec_def.fields {
-                let fcty = self.concretize(fty, &subst, rec_def.span)?;
-                if let Some(wty) = self.to_wasm_type(&fcty)? {
+                let fcty = this.concretize(fty, &subst, rec_def.span)?;
+                if let Some(wty) = this.to_wasm_type(&fcty)? {
                     let fidx = fields.len();
                     fields.push(wty);
                     field_map.push(Some(fidx));
@@ -172,12 +209,10 @@ impl<'a> Lowerer<'a> {
                     field_map.push(None);
                 }
             }
-            Ok((fields, field_map))
-        })();
-        self.type_depth -= 1;
-        let (fields, field_map) = res?;
-        self.records[id.0].fields = fields;
-        self.records[id.0].field_map = field_map;
+            this.records[id.0].fields = fields;
+            this.records[id.0].field_map = field_map;
+            Ok(id)
+        })?;
         Ok(id)
     }
 
@@ -190,31 +225,30 @@ impl<'a> Lowerer<'a> {
         if let Some(&id) = self.adt_intern.get(&key) {
             return Ok(id);
         }
-        let adt_def = &self.program.adts[name];
-        self.check_type_depth(name, adt_def.span)?;
-        let id = AdtId(self.adts.len());
-        self.adts.push(LoweredAdt {
-            id,
-            name: sanitize_wat_ident(name),
-            variants: Vec::new(),
-        });
-        // Insert before lowering variants so recursive ADTs (`List`, `Tree`, etc.) terminate.
-        self.adt_intern.insert(key, id);
+        let adt_span = self.program.adts[name].span;
+        let id = self.with_type_depth(name, adt_span, |this| {
+            let adt_def = &this.program.adts[name];
+            let id = AdtId(this.adts.len());
+            this.adts.push(LoweredAdt {
+                id,
+                name: sanitize_wat_ident(name),
+                variants: Vec::new(),
+            });
+            // Insert before lowering variants so recursive ADTs (`List`, `Tree`, etc.) terminate.
+            this.adt_intern.insert(key, id);
 
-        let mut subst = HashMap::new();
-        for (&tv, ct) in adt_def.type_params.iter().zip(type_args.iter()) {
-            subst.insert(tv, ct.clone());
-        }
+            let mut subst = HashMap::new();
+            for (&tv, ct) in adt_def.type_params.iter().zip(type_args.iter()) {
+                subst.insert(tv, ct.clone());
+            }
 
-        self.type_depth += 1;
-        let res = (|| {
             let mut lowered_variants = Vec::with_capacity(adt_def.variants.len());
             for v in &adt_def.variants {
                 let mut vfields = Vec::new();
                 let mut field_map = Vec::with_capacity(v.fields.len());
                 for fty in &v.fields {
-                    let fcty = self.concretize(fty, &subst, v.span)?;
-                    if let Some(wty) = self.to_wasm_type(&fcty)? {
+                    let fcty = this.concretize(fty, &subst, v.span)?;
+                    if let Some(wty) = this.to_wasm_type(&fcty)? {
                         let fidx = vfields.len();
                         vfields.push(wty);
                         field_map.push(Some(fidx));
@@ -228,10 +262,9 @@ impl<'a> Lowerer<'a> {
                     field_map,
                 });
             }
-            Ok(lowered_variants)
-        })();
-        self.type_depth -= 1;
-        self.adts[id.0].variants = res?;
+            this.adts[id.0].variants = lowered_variants;
+            Ok(id)
+        })?;
         Ok(id)
     }
 
@@ -354,5 +387,70 @@ impl<'a> Lowerer<'a> {
             out.push(self.concretize(t, subst, span)?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_expansion_depth_bound_guard() {
+        // Start from any reachable valid depth in 0..=MAX_TYPE_EXPANSION_DEPTH.
+        let initial: usize = kani::any();
+        kani::assume(initial <= MAX_TYPE_EXPANSION_DEPTH);
+
+        let mut counter = TypeDepthCounter { depth: initial };
+        let mut saved = [0usize; 4];
+        let mut active = 0usize;
+
+        let mut saw_ok = false;
+        let mut saw_err = false;
+
+        // Run up to 4 arbitrary enter/exit steps without overflow or bound violation.
+        let mut step = 0u8;
+        while step < 4 {
+            if kani::any::<bool>() {
+                let before = counter.depth();
+                match counter.try_enter() {
+                    Ok(prev) => {
+                        saw_ok = true;
+                        assert_eq!(prev, before);
+                        assert!(before < MAX_TYPE_EXPANSION_DEPTH);
+                        assert_eq!(counter.depth(), before + 1);
+                        assert!(counter.depth() <= MAX_TYPE_EXPANSION_DEPTH);
+                        saved[active] = prev;
+                        active += 1;
+                    }
+                    Err(()) => {
+                        saw_err = true;
+                        assert_eq!(before, MAX_TYPE_EXPANSION_DEPTH);
+                        assert_eq!(counter.depth(), MAX_TYPE_EXPANSION_DEPTH);
+                    }
+                }
+            } else if active > 0 {
+                let before = counter.depth();
+                active -= 1;
+                let prev = saved[active];
+                counter.exit(prev);
+                assert_eq!(counter.depth(), before - 1);
+                assert_eq!(counter.depth(), prev);
+            }
+            step += 1;
+        }
+
+        // Unwind all remaining active frames and confirm exact restoration.
+        while active > 0 {
+            active -= 1;
+            counter.exit(saved[active]);
+        }
+        assert_eq!(counter.depth(), initial);
+
+        kani::cover!(saw_ok, "type depth enter succeeded below bound");
+        kani::cover!(
+            saw_err,
+            "type depth enter rejected at MAX_TYPE_EXPANSION_DEPTH"
+        );
     }
 }

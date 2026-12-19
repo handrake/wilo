@@ -424,7 +424,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) record_ctor_wrapper_cache: HashMap<RecordId, (SubtypeId, FuncId)>,
     pub(super) variant_ctor_wrapper_cache: HashMap<(AdtId, usize), (SubtypeId, FuncId)>,
     pub(super) lambda_counter: usize,
-    pub(super) type_depth: usize,
+    pub(super) type_depth: registry::TypeDepthCounter,
 }
 
 impl<'a> Lowerer<'a> {
@@ -462,7 +462,7 @@ impl<'a> Lowerer<'a> {
             record_ctor_wrapper_cache: HashMap::new(),
             variant_ctor_wrapper_cache: HashMap::new(),
             lambda_counter: 0,
-            type_depth: 0,
+            type_depth: registry::TypeDepthCounter::new(),
         }
     }
 
