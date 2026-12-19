@@ -129,6 +129,18 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-10: Minimal Uniqueness Types for Pure In-Place Updates (Exploratory)](docs/rfcs/rfc-10.md) — Draft
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 
+### Formal Verification Roadmap — Phase 2: Automated Verification Engine (VCGen, SMT, BMC & Modularity) (RFC-19 – RFC-28)
+- [RFC-19: Verification Core IR (`VerifyIR`) and Weakest-Precondition VC Generator (`src/verify/vcgen.rs`)](docs/rfcs/rfc-19.md) — Draft
+- [RFC-20: Zero-Dependency SMT-LIB2 Emitter and External Solver Driver (`z3` / `cvc5`)](docs/rfcs/rfc-20.md) — Draft
+- [RFC-21: SMT Theories for Primitives, Fixed-Width Arithmetic, Bitvectors, and IEEE-754 Floats](docs/rfcs/rfc-21.md) — Draft
+- [RFC-22: SMT Encoding of Algebraic Data Types, Records, Tuples, and Exhaustive Pattern Matching](docs/rfcs/rfc-22.md) — Draft
+- [RFC-23: SMT Encoding of Immutable Arrays (`(array T)`), `str`, and `bytes`](docs/rfcs/rfc-23.md) — Draft
+- [RFC-24: Counterexample Extraction, Value Reconstruction, and Source-Mapped Diagnostics](docs/rfcs/rfc-24.md) — Draft
+- [RFC-25: Bounded Model Checking (`--bmc`) and Counterexample-to-Wasmtime Regression Test Synthesis](docs/rfcs/rfc-25.md) — Draft
+- [RFC-26: Incremental Verification Caching, Parallel Solving, and Recursive Fuel Control](docs/rfcs/rfc-26.md) — Draft
+- [RFC-27: Modular Polymorphic Verification and Built-in Constraint Axioms (`Eq`, `Ord`, `Hash`, `Num`)](docs/rfcs/rfc-27.md) — Draft
+- [RFC-28: Separate Multi-File Verification Summaries (`.wilo.vsum`) and Macro Span Fidelity](docs/rfcs/rfc-28.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
