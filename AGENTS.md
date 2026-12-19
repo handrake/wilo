@@ -35,6 +35,7 @@ Design decisions are documented in `docs/rfcs/` (starting with `docs/rfcs/rfc-1.
 
 - **Use isolated `git worktree`s:** Perform edits, builds, tests, and commits in a dedicated `git worktree` branched from `origin/main` (e.g., `/tmp/wilo-<task>`) rather than modifying the primary checkout's working tree or switching its `HEAD`, so parallel agents never collide. Remove temporary worktrees (`git worktree remove`) after pushing.
 - Prefer feature branches (e.g., `feature/...`) for new milestones and RFC implementations.
+- **Pull request reviews:** Use the `review-pr` skill (`.agents/skills/review-pr/SKILL.md`) to review PRs and post severity-tagged GitHub reviews.
 - **Semantic commit messages (Conventional Commits):** Prefix every commit subject with a type (and optional scope):
   - `feat:` — new language or compiler feature (e.g. `feat(typecheck): add match exhaustiveness checker`)
   - `fix:` — bug fix
