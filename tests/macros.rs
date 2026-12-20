@@ -386,4 +386,3 @@ fn macro_hygiene_renames_underscore_binders_without_capturing_caller() {
         assert_eq!(stdout, "HYG_UNDERSCORE_OK\n");
     }
 }
-
