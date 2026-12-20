@@ -857,7 +857,6 @@ impl Expander {
     ) {
         if node.mark == mark
             && let SExprKind::Ident(name) = &mut node.kind
-            && name != "_"
         {
             let orig = name.clone();
             let renamed = self.fresh_hygienic_name(&orig);
@@ -1403,6 +1402,58 @@ mod tests {
         assert!(
             out.contains("(!= tmp__m1 tmp)"),
             "caller `tmp` must remain uncaptured in:\n{out}"
+        );
+    }
+
+    #[test]
+    fn hygiene_renames_underscore_binders_in_value_positions() {
+        let src = r#"
+            (defmacro let-u [x]
+              (let [_ 100] x))
+
+            (defmacro fn-u [x]
+              ((fn [_] x) 100))
+
+            (defmacro letrec-u [x]
+              (letrec [_ (fn [] 100)] x))
+
+            (defmacro defn-u [name]
+              (defn name [_] (+ _ 1)))
+
+            (defmacro match-u [v]
+              (match v
+                [_ 20]))
+
+            (defn-u inc-u)
+
+            (defn main []
+              (let [_ 42]
+                (let-u _)
+                (fn-u _)
+                (letrec-u _)
+                (inc-u _)
+                (match-u _)))
+        "#;
+        let out = expand_str(src).expect("expand");
+        assert!(
+            out.contains("(defn inc-u [___m1] (+ ___m1 1))"),
+            "template `defn` `_` param must be renamed and stay linked to its body:\n{out}"
+        );
+        assert!(
+            out.contains("(let [___m2 100] _)"),
+            "template `let` `_` binder must be renamed without capturing caller `_`:\n{out}"
+        );
+        assert!(
+            out.contains("((fn [___m3] _) 100)"),
+            "template `fn` `_` param must be renamed without capturing caller `_`:\n{out}"
+        );
+        assert!(
+            out.contains("(letrec [___m4 (fn [] 100)] _)"),
+            "template `letrec` `_` binder must be renamed without capturing caller `_`:\n{out}"
+        );
+        assert!(
+            out.contains("(match _ [_ 20])"),
+            "match wildcard `_` must remain unrenamed:\n{out}"
         );
     }
 

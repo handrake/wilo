@@ -336,3 +336,54 @@ fn multi_file_macro_library_and_error_attribution() {
     assert_eq!(err.error.stage, "macro");
     assert!(err.format().starts_with("app.wilo:3:"));
 }
+
+#[test]
+fn macro_hygiene_renames_underscore_binders_without_capturing_caller() {
+    let src = r#"
+        (defmacro let-discard [x]
+          (let [_ 100] x))
+
+        (defmacro fn-discard [x]
+          ((fn [_] x) 100))
+
+        (defmacro letrec-discard [x]
+          (letrec [_ (fn [] 100)] x))
+
+        (defmacro def-discard-fn [name]
+          (defn name [_] -> i64
+            (+ _ 1)))
+
+        (defmacro match-wildcard [v]
+          (match v
+            [0 10]
+            [_ 20]))
+
+        (def-discard-fn inc-via-underscore)
+
+        (defn main []
+          (let [_ 42]
+            (assert (= (let-discard _) 42))
+            (assert (= (fn-discard _) 42))
+            (assert (= (letrec-discard _) 42))
+            (assert (= (inc-via-underscore 41) 42))
+            (assert (= (match-wildcard 0) 10))
+            (assert (= (match-wildcard 7) 20))
+            (println "HYG_UNDERSCORE_OK")))
+    "#;
+
+    let expanded = expand_to_source(src).expect("expand underscore hygiene source");
+    assert!(
+        expanded.contains("___m"),
+        "expected template `_` binders to be renamed in:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("[_ 20]"),
+        "match wildcard `_` must remain unrenamed in:\n{expanded}"
+    );
+
+    let wat = compile_to_wat(src).expect("compile underscore hygiene source");
+    if let Some(stdout) = run_wat_if_wasmtime(&wat) {
+        assert_eq!(stdout, "HYG_UNDERSCORE_OK\n");
+    }
+}
+
