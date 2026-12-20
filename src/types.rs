@@ -24,18 +24,77 @@ impl fmt::Display for Qualifier {
     }
 }
 
-/// Qualifier signature for a function (`defn`, `letrec`, `fn`, or `Builtin`).
+/// Recursive qualifier specification for any value, parameter, or return position.
+///
+/// For non-function types, `func` is `None`. For function types (including
+/// higher-order functions), `qual` is `Qualifier::Shared` and `func` carries
+/// the recursive parameter/return qualifier signature.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct QualSpec {
+    pub qual: Qualifier,
+    pub func: Option<Box<FuncQuals>>,
+}
+
+impl QualSpec {
+    pub fn plain(qual: Qualifier) -> Self {
+        Self { qual, func: None }
+    }
+
+    pub fn shared() -> Self {
+        Self::plain(Qualifier::Shared)
+    }
+
+    pub fn func(fq: FuncQuals) -> Self {
+        Self {
+            qual: Qualifier::Shared,
+            func: Some(Box::new(fq)),
+        }
+    }
+
+    /// Returns `true` if a value with qualifier spec `self` can be safely used
+    /// wherever `expected` is required (`self <: expected`).
+    ///
+    /// Base lattice: `Uniq <: Shared <: Read`.
+    /// For function types, `FuncQuals` subtyping is checked recursively
+    /// (contravariant in parameters, covariant in return), treating an absent
+    /// `func` annotation on a function value as `FuncQuals::all_shared`.
+    pub fn is_subtype_of(&self, expected: &QualSpec) -> bool {
+        let qual_ok = match expected.qual {
+            Qualifier::Read => true,
+            Qualifier::Shared => self.qual != Qualifier::Read,
+            Qualifier::Uniq => self.qual == Qualifier::Uniq,
+        };
+        if !qual_ok {
+            return false;
+        }
+        match (&self.func, &expected.func) {
+            (Some(a), Some(e)) => a.is_compatible_with(e),
+            (Some(a), None) => a.is_compatible_with(&FuncQuals::all_shared(a.params.len())),
+            (None, Some(e)) => FuncQuals::all_shared(e.params.len()).is_compatible_with(e),
+            (None, None) => true,
+        }
+    }
+}
+
+/// Recursive qualifier signature for a function (`defn`, `letrec`, `fn`, or `Builtin`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FuncQuals {
-    pub params: Vec<Qualifier>,
-    pub ret: Qualifier,
+    pub params: Vec<QualSpec>,
+    pub ret: Box<QualSpec>,
 }
 
 impl FuncQuals {
+    pub fn flat(params: Vec<Qualifier>, ret: Qualifier) -> Self {
+        Self {
+            params: params.into_iter().map(QualSpec::plain).collect(),
+            ret: Box::new(QualSpec::plain(ret)),
+        }
+    }
+
     pub fn all_shared(arity: usize) -> Self {
         Self {
-            params: vec![Qualifier::Shared; arity],
-            ret: Qualifier::Shared,
+            params: vec![QualSpec::shared(); arity],
+            ret: Box::new(QualSpec::shared()),
         }
     }
 
@@ -43,25 +102,20 @@ impl FuncQuals {
     /// wherever a function with expected qualifiers `expected` is required.
     ///
     /// Subtyping lattice: `Uniq <: Shared <: Read` (contravariant in parameters,
-    /// covariant in return).
+    /// covariant in return), applied recursively to higher-order function signatures.
     pub fn is_compatible_with(&self, expected: &FuncQuals) -> bool {
         if self.params.len() != expected.params.len() {
             return false;
         }
-        let params_ok =
-            self.params
-                .iter()
-                .zip(expected.params.iter())
-                .all(|(&actual_p, &expected_p)| match actual_p {
-                    Qualifier::Read => true,
-                    Qualifier::Shared => expected_p != Qualifier::Read,
-                    Qualifier::Uniq => expected_p == Qualifier::Uniq,
-                });
-        let ret_ok = match expected.ret {
-            Qualifier::Shared => self.ret != Qualifier::Read,
-            Qualifier::Uniq => self.ret == Qualifier::Uniq,
-            Qualifier::Read => false,
-        };
+        if expected.ret.qual == Qualifier::Read {
+            return false;
+        }
+        let params_ok = self
+            .params
+            .iter()
+            .zip(expected.params.iter())
+            .all(|(actual_p, expected_p)| expected_p.is_subtype_of(actual_p));
+        let ret_ok = self.ret.is_subtype_of(&expected.ret);
         params_ok && ret_ok
     }
 }

@@ -205,6 +205,20 @@ fn rfc10_control_flow_shadowing_affine_drop_and_coercions() {
                 arr (array-make 4 0)]
             (assert (= (apply-fn array-len arr) 4)))
 
+          ;; 8. Left-to-right argument order: borrow before consume in same call is valid
+          (let [take-len-and-uniq (fn [^i64 n ^(uniq (array i64)) xs] -> (uniq (array i64))
+                                    (array-set! xs 0 n))
+                u (array-make-uniq 4 0)
+                u2 (take-len-and-uniq (array-len u) u)]
+            (assert (= (array-get u2 0) 4)))
+
+          ;; 9. Sound higher-order function qualifiers preserve `uniq` signatures end-to-end
+          (let [maker (fn [] -> (fn [(uniq (array i64)) i64 i64] (uniq (array i64))) array-set!)
+                setter (maker)
+                u (array-make-uniq 2 0)
+                u2 (setter u 1 55)]
+            (assert (= (array-get u2 1) 55)))
+
           (println "CF_OK"))
     "#;
 
@@ -478,6 +492,128 @@ fn rfc10_rejects_all_uniqueness_and_borrow_violations() {
             "#,
             "cannot redefine built-in type `uniq`",
         ),
+        (
+            "argument order: consume before borrow in same call is rejected",
+            r#"
+            (defn take-uniq-and-len [^(uniq (array i64)) xs ^i64 n] -> (uniq (array i64))
+              (array-set! xs 0 n))
+            (defn main []
+              (let [u (array-make-uniq 4 0)
+                    _ (take-uniq-and-len u (array-len u))]
+                nil))
+            "#,
+            "already consumed",
+        ),
+        (
+            "higher-order fn returning array-set! cannot mutate shared array",
+            r#"
+            (defn main []
+              (let [maker (fn [] -> (fn [(uniq (array i64)) i64 i64] (uniq (array i64))) array-set!)
+                    f (maker)
+                    a (array-make 3 0)
+                    _ (f a 0 99)]
+                nil))
+            "#,
+            "requires `(uniq ...)`",
+        ),
+        (
+            "higher-order defn aliased via let returning array-set! cannot mutate shared array",
+            r#"
+            (defn get-setter [] -> (fn [(uniq (array i64)) i64 i64] (uniq (array i64)))
+              array-set!)
+            (defn main []
+              (let [g get-setter
+                    f (g)
+                    a (array-make 3 0)
+                    _ (f a 0 99)]
+                nil))
+            "#,
+            "requires `(uniq ...)`",
+        ),
+        (
+            "higher-order defn aliased via let rejects shared-returning callback for uniq-returning param",
+            r#"
+            (defn use-uniq-maker [^(fn [i64 i64] (uniq (array i64))) mk] -> (uniq (array i64))
+              (let [u (mk 3 0)]
+                (array-set! u 0 42)))
+            (defn main []
+              (let [shared-arr (array-make 3 0)
+                    bad-mk (fn [^i64 x ^i64 y] shared-arr)
+                    f use-uniq-maker
+                    _ (f bad-mk)]
+                nil))
+            "#,
+            "function qualifier mismatch",
+        ),
+        (
+            "higher-order fn rejects shared-returning callback for uniq-returning param",
+            r#"
+            (defn main []
+              (let [shared-arr (array-make 3 0)
+                    f (fn [^(fn [i64 i64] (uniq (array i64))) mk] -> (uniq (array i64))
+                        (let [u (mk 3 0)]
+                          (array-set! u 0 42)))
+                    bad-mk (fn [^i64 x ^i64 y] shared-arr)
+                    _ (f bad-mk)]
+                nil))
+            "#,
+            "function qualifier mismatch",
+        ),
+        (
+            "higher-order fn rejects shared-param callback where read-param callback is required",
+            r#"
+            (defn main []
+              (let [f (fn [^(fn [(read (array i64))] (array i64)) g ^(uniq (array i64)) u] -> i64
+                        (let [leaked (g u)
+                              _ (array-set! u 0 77)]
+                          (array-get leaked 0)))
+                    id (fn [^(array i64) x] -> (array i64) x)
+                    u (array-make-uniq 3 0)
+                    _ (f id u)]
+                nil))
+            "#,
+            "function qualifier mismatch",
+        ),
+        (
+            "tuple-extracted function rejected where uniq-returning callback is required",
+            r#"
+            (defn use-uniq-maker [^(fn [i64 i64] (uniq (array i64))) mk] -> (uniq (array i64))
+              (let [u (mk 3 0)]
+                (array-set! u 0 42)))
+            (defn main []
+              (let [shared-arr (array-make 3 0)
+                    bad-mk (fn [^i64 x ^i64 y] shared-arr)
+                    pair (tuple bad-mk 1)
+                    extracted (get pair 0)
+                    _ (use-uniq-maker extracted)]
+                nil))
+            "#,
+            "function qualifier mismatch",
+        ),
+        (
+            "match arm mixing tuple-extracted shared fn and uniq-returning builtin is rejected",
+            r#"
+            (defn main []
+              (let [shared-arr (array-make 3 0)
+                    bad-mk (fn [^i64 x ^i64 y] shared-arr)
+                    pair (tuple bad-mk 1)
+                    chosen (match true
+                             [true (get pair 0)]
+                             [false array-make-uniq])
+                    u (chosen 3 0)
+                    _ (array-set! u 0 1)]
+                nil))
+            "#,
+            "requires `(uniq ...)`",
+        ),
+        (
+            "qualified function type nested inside record field is rejected",
+            r#"
+            (defrecord BadFnBox [^(fn [(uniq (array i64)) i64 i64] (uniq (array i64))) f])
+            (defn main [] nil)
+            "#,
+            "not allowed in this position",
+        ),
     ];
 
     for (label, src, expected_substr) in cases {
@@ -489,6 +625,23 @@ fn rfc10_rejects_all_uniqueness_and_borrow_violations() {
             err.message
         );
     }
+}
+
+#[test]
+fn rfc10_double_consumption_reports_first_consumption_note() {
+    let src = "(defn main []\n  (let [u (array-make-uniq 4 0)\n        a (array-set! u 0 1)\n        b (array-set! u 1 2)]\n    (assert (= (array-len a) (array-len b)))))";
+    let err = compile_to_wat(src).expect_err("expected double consumption error");
+    assert!(err.message.contains("already consumed"));
+    let formatted = err.format_with_source("test.wilo", src);
+    assert!(
+        formatted
+            .contains("test.wilo:4:23: uniqueness error: unique binding `u` was already consumed"),
+        "unexpected primary diagnostic:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("test.wilo:3:23: note: `u` was first consumed here"),
+        "expected first-consumption note:\n{formatted}"
+    );
 }
 
 #[test]

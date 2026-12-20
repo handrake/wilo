@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::ast::{PrimType, Program, TypeExpr};
 use crate::span::{CompileError, Span};
-use crate::types::{Constraint, FuncQuals, Qualifier, Scheme, Type, TypeVarId};
+use crate::types::{Constraint, FuncQuals, QualSpec, Qualifier, Scheme, Type, TypeVarId};
 
 #[derive(Debug, Clone)]
 pub struct TypedRecordDef {
@@ -49,11 +49,8 @@ pub struct TypedDefn {
     pub name: String,
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
-    pub param_quals: Vec<Qualifier>,
-    pub param_func_quals: Vec<Option<FuncQuals>>,
     pub ret_ty: Type,
-    pub ret_qual: Qualifier,
-    pub ret_func_quals: Option<FuncQuals>,
+    pub func_quals: FuncQuals,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -101,11 +98,8 @@ pub struct TypedLetRecBinding {
     pub name: String,
     pub fn_ty: Type,
     pub params: Vec<(String, Type)>,
-    pub param_quals: Vec<Qualifier>,
-    pub param_func_quals: Vec<Option<FuncQuals>>,
     pub ret_ty: Type,
-    pub ret_qual: Qualifier,
-    pub ret_func_quals: Option<FuncQuals>,
+    pub func_quals: FuncQuals,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -162,7 +156,7 @@ pub enum TypedExprKind {
     },
     Let {
         bindings: Vec<(String, Type, TypedExpr)>,
-        binding_quals: Vec<(Option<Qualifier>, Option<FuncQuals>)>,
+        binding_quals: Vec<Option<QualSpec>>,
         body: Vec<TypedExpr>,
     },
     LetRec {
@@ -171,11 +165,8 @@ pub enum TypedExprKind {
     },
     Fn {
         params: Vec<(String, Type)>,
-        param_quals: Vec<Qualifier>,
-        param_func_quals: Vec<Option<FuncQuals>>,
         ret_ty: Type,
-        ret_qual: Qualifier,
-        ret_func_quals: Option<FuncQuals>,
+        func_quals: FuncQuals,
         body: Vec<TypedExpr>,
     },
     If {
@@ -186,8 +177,7 @@ pub enum TypedExprKind {
     Do(Vec<TypedExpr>),
     Qualify {
         expr: Box<TypedExpr>,
-        qual: Qualifier,
-        func_quals: Option<FuncQuals>,
+        spec: QualSpec,
     },
     Call {
         callee: Box<TypedExpr>,
@@ -422,7 +412,7 @@ impl TypeChecker {
         te: &TypeExpr,
         type_params: &HashMap<String, TypeVarId>,
     ) -> Result<Type, CompileError> {
-        let (ty, _, _) = self.lower_type_expr_qualified(te, type_params, false, false)?;
+        let (ty, _) = self.lower_type_expr_qualified(te, type_params, false, false, false)?;
         Ok(ty)
     }
 
@@ -432,7 +422,8 @@ impl TypeChecker {
         type_params: &HashMap<String, TypeVarId>,
         allow_read: bool,
         allow_uniq: bool,
-    ) -> Result<(Type, Qualifier, Option<FuncQuals>), CompileError> {
+        allow_func_quals: bool,
+    ) -> Result<(Type, QualSpec), CompileError> {
         match te {
             TypeExpr::Uniq(inner, span) => {
                 if !allow_uniq {
@@ -442,9 +433,9 @@ impl TypeChecker {
                         *span,
                     ));
                 }
-                let (inner_ty, inner_q, _) =
-                    self.lower_type_expr_qualified(inner, type_params, false, false)?;
-                if inner_q != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
+                let (inner_ty, inner_spec) =
+                    self.lower_type_expr_qualified(inner, type_params, false, false, false)?;
+                if inner_spec.qual != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
                     return Err(CompileError::new(
                         "uniqueness",
                         format!(
@@ -453,7 +444,7 @@ impl TypeChecker {
                         *span,
                     ));
                 }
-                Ok((inner_ty, Qualifier::Uniq, None))
+                Ok((inner_ty, QualSpec::plain(Qualifier::Uniq)))
             }
             TypeExpr::Read(inner, span) => {
                 if !allow_read {
@@ -463,9 +454,9 @@ impl TypeChecker {
                         *span,
                     ));
                 }
-                let (inner_ty, inner_q, _) =
-                    self.lower_type_expr_qualified(inner, type_params, false, false)?;
-                if inner_q != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
+                let (inner_ty, inner_spec) =
+                    self.lower_type_expr_qualified(inner, type_params, false, false, false)?;
+                if inner_spec.qual != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
                     return Err(CompileError::new(
                         "uniqueness",
                         format!(
@@ -474,41 +465,49 @@ impl TypeChecker {
                         *span,
                     ));
                 }
-                Ok((inner_ty, Qualifier::Read, None))
+                Ok((inner_ty, QualSpec::plain(Qualifier::Read)))
             }
-            TypeExpr::Prim(p) => Ok((Type::Prim(*p), Qualifier::Shared, None)),
+            TypeExpr::Prim(p) => Ok((Type::Prim(*p), QualSpec::shared())),
             TypeExpr::Func(params, ret) => {
                 let mut ps = Vec::with_capacity(params.len());
-                let mut p_quals = Vec::with_capacity(params.len());
+                let mut p_specs = Vec::with_capacity(params.len());
                 for p in params {
-                    let (pty, pq, _) =
-                        self.lower_type_expr_qualified(p, type_params, true, true)?;
+                    let (pty, pspec) = self.lower_type_expr_qualified(
+                        p,
+                        type_params,
+                        allow_func_quals,
+                        allow_func_quals,
+                        allow_func_quals,
+                    )?;
                     ps.push(pty);
-                    p_quals.push(pq);
+                    p_specs.push(pspec);
                 }
-                let (r, rq, _) = self.lower_type_expr_qualified(ret, type_params, false, true)?;
-                Ok((
-                    Type::Func(ps, Box::new(r)),
-                    Qualifier::Shared,
-                    Some(FuncQuals {
-                        params: p_quals,
-                        ret: rq,
-                    }),
-                ))
+                let (r, rspec) = self.lower_type_expr_qualified(
+                    ret,
+                    type_params,
+                    false,
+                    allow_func_quals,
+                    allow_func_quals,
+                )?;
+                let fq = FuncQuals {
+                    params: p_specs,
+                    ret: Box::new(rspec),
+                };
+                Ok((Type::Func(ps, Box::new(r)), QualSpec::func(fq)))
             }
             TypeExpr::Tuple(elems) => {
                 let mut es = Vec::with_capacity(elems.len());
                 for e in elems {
-                    let (ety, _, _) =
-                        self.lower_type_expr_qualified(e, type_params, false, false)?;
+                    let (ety, _) =
+                        self.lower_type_expr_qualified(e, type_params, false, false, false)?;
                     es.push(ety);
                 }
-                Ok((Type::Tuple(es), Qualifier::Shared, None))
+                Ok((Type::Tuple(es), QualSpec::shared()))
             }
             TypeExpr::Array(elem) => {
-                let (ety, _, _) =
-                    self.lower_type_expr_qualified(elem, type_params, false, false)?;
-                Ok((Type::Array(Box::new(ety)), Qualifier::Shared, None))
+                let (ety, _) =
+                    self.lower_type_expr_qualified(elem, type_params, false, false, false)?;
+                Ok((Type::Array(Box::new(ety)), QualSpec::shared()))
             }
             TypeExpr::Named(name, args, span) => {
                 if let Some(&tv) = type_params.get(name) {
@@ -519,7 +518,7 @@ impl TypeChecker {
                             *span,
                         ));
                     }
-                    return Ok((Type::Var(tv), Qualifier::Shared, None));
+                    return Ok((Type::Var(tv), QualSpec::shared()));
                 }
                 let Some(&arity) = self.type_arities.get(name) else {
                     return Err(CompileError::new(
@@ -540,15 +539,11 @@ impl TypeChecker {
                 }
                 let mut lowered_args = Vec::with_capacity(args.len());
                 for a in args {
-                    let (aty, _, _) =
-                        self.lower_type_expr_qualified(a, type_params, false, false)?;
+                    let (aty, _) =
+                        self.lower_type_expr_qualified(a, type_params, false, false, false)?;
                     lowered_args.push(aty);
                 }
-                Ok((
-                    Type::Named(name.clone(), lowered_args),
-                    Qualifier::Shared,
-                    None,
-                ))
+                Ok((Type::Named(name.clone(), lowered_args), QualSpec::shared()))
             }
         }
     }

@@ -347,31 +347,21 @@ impl Builtin {
         use Qualifier::{Read, Shared, Uniq};
         match self {
             // Unique producers / in-place mutators
-            Builtin::ArrayMakeUniq | Builtin::BytesMakeUniq => FuncQuals {
-                params: vec![Shared, Shared],
-                ret: Uniq,
-            },
-            Builtin::ArrayCloneUniq | Builtin::BytesCloneUniq => FuncQuals {
-                params: vec![Read],
-                ret: Uniq,
-            },
+            Builtin::ArrayMakeUniq | Builtin::BytesMakeUniq => {
+                FuncQuals::flat(vec![Shared, Shared], Uniq)
+            }
+            Builtin::ArrayCloneUniq | Builtin::BytesCloneUniq => FuncQuals::flat(vec![Read], Uniq),
             Builtin::ArraySetInPlace
             | Builtin::ArraySwapInPlace
             | Builtin::BytesSetInPlace
-            | Builtin::BytesSwapInPlace => FuncQuals {
-                params: vec![Uniq, Shared, Shared],
-                ret: Uniq,
-            },
+            | Builtin::BytesSwapInPlace => FuncQuals::flat(vec![Uniq, Shared, Shared], Uniq),
 
             // Read-only array & bytes operations (borrow without consuming `uniq`)
             Builtin::ArrayLen
             | Builtin::BytesLen
             | Builtin::BytesValidUtf8
             | Builtin::BytesToStr
-            | Builtin::Hash => FuncQuals {
-                params: vec![Read],
-                ret: Shared,
-            },
+            | Builtin::Hash => FuncQuals::flat(vec![Read], Shared),
             Builtin::ArrayGet
             | Builtin::ArrayPush
             | Builtin::ArrayRemove
@@ -379,17 +369,11 @@ impl Builtin {
             | Builtin::BytesGetI32Le
             | Builtin::BytesGetI32Be
             | Builtin::BytesGetI64Le
-            | Builtin::BytesGetI64Be => FuncQuals {
-                params: vec![Read, Shared],
-                ret: Shared,
-            },
+            | Builtin::BytesGetI64Be => FuncQuals::flat(vec![Read, Shared], Shared),
             Builtin::ArraySet
             | Builtin::ArraySlice
             | Builtin::ArrayInsert
-            | Builtin::BytesSlice => FuncQuals {
-                params: vec![Read, Shared, Shared],
-                ret: Shared,
-            },
+            | Builtin::BytesSlice => FuncQuals::flat(vec![Read, Shared, Shared], Shared),
             Builtin::ArrayConcat
             | Builtin::BytesConcat
             | Builtin::Eq
@@ -397,14 +381,8 @@ impl Builtin {
             | Builtin::Lt
             | Builtin::Le
             | Builtin::Gt
-            | Builtin::Ge => FuncQuals {
-                params: vec![Read, Read],
-                ret: Shared,
-            },
-            Builtin::BytesBuilderPushBytes => FuncQuals {
-                params: vec![Shared, Read],
-                ret: Shared,
-            },
+            | Builtin::Ge => FuncQuals::flat(vec![Read, Read], Shared),
+            Builtin::BytesBuilderPushBytes => FuncQuals::flat(vec![Shared, Read], Shared),
 
             // 0-arg built-ins
             Builtin::ClockNs

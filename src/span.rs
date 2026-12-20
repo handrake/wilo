@@ -36,6 +36,7 @@ pub struct CompileError {
     pub stage: &'static str,
     pub message: String,
     pub span: Span,
+    pub note: Option<Box<(String, Span)>>,
 }
 
 impl CompileError {
@@ -44,32 +45,61 @@ impl CompileError {
             stage,
             message: message.into(),
             span,
+            note: None,
         }
     }
 
-    pub fn format_with_source(&self, filename: &str, source: &str) -> String {
-        let info = line_info(source, self.span.start);
-        let end_byte =
-            clamp_char_boundary(source, self.span.end.clamp(info.start_byte, info.line_end));
-        let caret_len = if end_byte > info.start_byte {
-            count_utf8_chars(&source[info.start_byte..end_byte]).max(1)
-        } else {
-            1
-        };
-        let carets = "^".repeat(caret_len);
-        format!(
-            "{}:{}:{}: {} error: {}\n  |\n{:>3} | {}\n  | {}{}",
-            filename,
-            info.line,
-            info.col,
-            self.stage,
-            self.message,
-            info.line,
-            info.line_text,
-            " ".repeat(info.col.saturating_sub(1)),
-            carets
-        )
+    pub fn with_note(mut self, message: impl Into<String>, span: Span) -> Self {
+        self.note = Some(Box::new((message.into(), span)));
+        self
     }
+
+    pub fn format_with_source(&self, filename: &str, source: &str) -> String {
+        let mut out = format_diagnostic_block(
+            filename,
+            source,
+            self.span,
+            &format!("{} error", self.stage),
+            &self.message,
+        );
+        if let Some(note) = &self.note {
+            let (note_msg, note_span) = note.as_ref();
+            out.push('\n');
+            out.push_str(&format_diagnostic_block(
+                filename, source, *note_span, "note", note_msg,
+            ));
+        }
+        out
+    }
+}
+
+fn format_diagnostic_block(
+    filename: &str,
+    source: &str,
+    span: Span,
+    level: &str,
+    message: &str,
+) -> String {
+    let info = line_info(source, span.start);
+    let end_byte = clamp_char_boundary(source, span.end.clamp(info.start_byte, info.line_end));
+    let caret_len = if end_byte > info.start_byte {
+        count_utf8_chars(&source[info.start_byte..end_byte]).max(1)
+    } else {
+        1
+    };
+    let carets = "^".repeat(caret_len);
+    format!(
+        "{}:{}:{}: {}: {}\n  |\n{:>3} | {}\n  | {}{}",
+        filename,
+        info.line,
+        info.col,
+        level,
+        message,
+        info.line,
+        info.line_text,
+        " ".repeat(info.col.saturating_sub(1)),
+        carets
+    )
 }
 
 impl fmt::Display for CompileError {

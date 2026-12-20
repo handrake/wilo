@@ -1,12 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::span::{CompileError, Span};
-use crate::types::{FuncQuals, Qualifier, Type};
+use crate::types::{FuncQuals, QualSpec, Qualifier, Type};
 
-use super::{
-    TypedDefn, TypedExpr, TypedExprKind, TypedLetRecBinding, TypedPattern, TypedPatternKind,
-    TypedProgram,
-};
+use super::{TypedDefn, TypedExpr, TypedExprKind, TypedPattern, TypedPatternKind, TypedProgram};
 
 pub(super) fn check_program(program: &TypedProgram) -> Result<(), CompileError> {
     let checker = UniquenessChecker { program };
@@ -129,20 +126,6 @@ impl EvalResult {
     }
 }
 
-fn defn_func_quals(defn: &TypedDefn) -> FuncQuals {
-    FuncQuals {
-        params: defn.param_quals.clone(),
-        ret: defn.ret_qual,
-    }
-}
-
-fn letrec_func_quals(b: &TypedLetRecBinding) -> FuncQuals {
-    FuncQuals {
-        params: b.param_quals.clone(),
-        ret: b.ret_qual,
-    }
-}
-
 fn binding_kind_from_qual(q: Qualifier) -> BindingKind {
     match q {
         Qualifier::Shared => BindingKind::Shared,
@@ -157,18 +140,13 @@ fn check_func_quals_compat(
     span: Span,
     context: &str,
 ) -> Result<(), CompileError> {
-    let Some(actual_fq) = actual else {
-        return Ok(());
+    let ok = match (actual, expected) {
+        (Some(a), Some(e)) => a.is_compatible_with(e),
+        (Some(a), None) => a.is_compatible_with(&FuncQuals::all_shared(a.params.len())),
+        (None, Some(e)) => FuncQuals::all_shared(e.params.len()).is_compatible_with(e),
+        (None, None) => true,
     };
-    let default_expected;
-    let exp_fq = match expected {
-        Some(e) => e,
-        None => {
-            default_expected = FuncQuals::all_shared(actual_fq.params.len());
-            &default_expected
-        }
-    };
-    if !actual_fq.is_compatible_with(exp_fq) {
+    if !ok {
         return Err(CompileError::new(
             "uniqueness",
             format!("function qualifier mismatch in {context}"),
@@ -181,24 +159,18 @@ fn check_func_quals_compat(
 impl<'a> UniquenessChecker<'a> {
     fn check_defn(&self, defn: &TypedDefn) -> Result<(), CompileError> {
         let mut env = Env::default();
-        for (((pname, _), &pqual), pfquals) in defn
-            .params
-            .iter()
-            .zip(&defn.param_quals)
-            .zip(&defn.param_func_quals)
-        {
+        for ((pname, _), pspec) in defn.params.iter().zip(&defn.func_quals.params) {
             env.insert(
                 pname.clone(),
-                binding_kind_from_qual(pqual),
-                pfquals.clone(),
+                binding_kind_from_qual(pspec.qual),
+                pspec.func.as_deref().cloned(),
             );
         }
         let res = self.check_body(&defn.body, &mut env, UseMode::Consume)?;
         let ret_span = defn.body.last().map_or(defn.span, |e| e.span);
         self.check_return(
             &res,
-            defn.ret_qual,
-            defn.ret_func_quals.as_ref(),
+            &defn.func_quals.ret,
             ret_span,
             &format!("`defn {}`", defn.name),
         )
@@ -207,8 +179,7 @@ impl<'a> UniquenessChecker<'a> {
     fn check_return(
         &self,
         res: &EvalResult,
-        expected_ret: Qualifier,
-        expected_fquals: Option<&FuncQuals>,
+        expected: &QualSpec,
         span: Span,
         owner: &str,
     ) -> Result<(), CompileError> {
@@ -219,7 +190,7 @@ impl<'a> UniquenessChecker<'a> {
                 span,
             ));
         }
-        if expected_ret == Qualifier::Uniq && res.qual != Qualifier::Uniq {
+        if expected.qual == Qualifier::Uniq && res.qual != Qualifier::Uniq {
             return Err(CompileError::new(
                 "uniqueness",
                 format!(
@@ -231,7 +202,7 @@ impl<'a> UniquenessChecker<'a> {
         }
         check_func_quals_compat(
             res.func_quals.as_ref(),
-            expected_fquals,
+            expected.func.as_deref(),
             span,
             &format!("return of {owner}"),
         )
@@ -288,12 +259,13 @@ impl<'a> UniquenessChecker<'a> {
                         borrowed_ids: Vec::new(),
                     }),
                     BindingKind::Uniq => {
-                        if let Some(_prev_span) = st.consumed_at {
+                        if let Some(prev_span) = st.consumed_at {
                             return Err(CompileError::new(
                                 "uniqueness",
                                 format!("unique binding `{name}` was already consumed"),
                                 expr.span,
-                            ));
+                            )
+                            .with_note(format!("`{name}` was first consumed here"), prev_span));
                         }
                         match mode {
                             UseMode::Consume => {
@@ -311,7 +283,7 @@ impl<'a> UniquenessChecker<'a> {
             }
 
             TypedExprKind::DefnRef { name, .. } => {
-                let fq = defn_func_quals(&self.program.defns[name]);
+                let fq = self.program.defns[name].func_quals.clone();
                 Ok(EvalResult {
                     qual: Qualifier::Shared,
                     func_quals: Some(fq),
@@ -490,12 +462,10 @@ impl<'a> UniquenessChecker<'a> {
                 let mut saved_names: Vec<(String, Option<BindId>)> =
                     Vec::with_capacity(bindings.len());
                 let mut local_ids: HashSet<BindId> = HashSet::with_capacity(bindings.len());
-                for ((name, _, init), (ann_qual, ann_fquals)) in
-                    bindings.iter().zip(binding_quals.iter())
-                {
+                for ((name, _, init), ann_spec) in bindings.iter().zip(binding_quals.iter()) {
                     let res = self.check_expr(init, env, UseMode::Consume)?;
-                    let (kind, fq) = match ann_qual {
-                        Some(Qualifier::Uniq) => {
+                    let (kind, fq) = match ann_spec {
+                        Some(spec) if spec.qual == Qualifier::Uniq => {
                             if res.qual != Qualifier::Uniq {
                                 return Err(CompileError::new(
                                     "uniqueness",
@@ -508,7 +478,7 @@ impl<'a> UniquenessChecker<'a> {
                             }
                             (BindingKind::Uniq, None)
                         }
-                        Some(Qualifier::Shared) => {
+                        Some(spec) if spec.qual == Qualifier::Shared => {
                             if res.qual == Qualifier::Read {
                                 return Err(CompileError::new(
                                     "uniqueness",
@@ -520,13 +490,16 @@ impl<'a> UniquenessChecker<'a> {
                             }
                             check_func_quals_compat(
                                 res.func_quals.as_ref(),
-                                ann_fquals.as_ref(),
+                                spec.func.as_deref(),
                                 init.span,
                                 &format!("`let` binding `{name}`"),
                             )?;
-                            (BindingKind::Shared, ann_fquals.clone().or(res.func_quals))
+                            (
+                                BindingKind::Shared,
+                                spec.func.as_deref().cloned().or(res.func_quals),
+                            )
                         }
-                        Some(Qualifier::Read) => unreachable!("read disallowed on let bindings"),
+                        Some(_) => unreachable!("read disallowed on let bindings"),
                         None => (binding_kind_from_qual(res.qual), res.func_quals),
                     };
                     let (id, prev) = env.insert(name.clone(), kind, fq);
@@ -572,26 +545,23 @@ impl<'a> UniquenessChecker<'a> {
                     base_rec_env.insert(
                         b.name.clone(),
                         BindingKind::Shared,
-                        Some(letrec_func_quals(b)),
+                        Some(b.func_quals.clone()),
                     );
                 }
                 for b in bindings {
                     let mut fn_env = base_rec_env.clone();
-                    for (((pname, _), &pqual), pfquals) in
-                        b.params.iter().zip(&b.param_quals).zip(&b.param_func_quals)
-                    {
+                    for ((pname, _), pspec) in b.params.iter().zip(&b.func_quals.params) {
                         fn_env.insert(
                             pname.clone(),
-                            binding_kind_from_qual(pqual),
-                            pfquals.clone(),
+                            binding_kind_from_qual(pspec.qual),
+                            pspec.func.as_deref().cloned(),
                         );
                     }
                     let bres = self.check_body(&b.body, &mut fn_env, UseMode::Consume)?;
                     let ret_span = b.body.last().map_or(b.span, |e| e.span);
                     self.check_return(
                         &bres,
-                        b.ret_qual,
-                        b.ret_func_quals.as_ref(),
+                        &b.func_quals.ret,
                         ret_span,
                         &format!("`letrec` binding `{}`", b.name),
                     )?;
@@ -604,7 +574,7 @@ impl<'a> UniquenessChecker<'a> {
                     let (id, prev) = env.insert(
                         b.name.clone(),
                         BindingKind::Shared,
-                        Some(letrec_func_quals(b)),
+                        Some(b.func_quals.clone()),
                     );
                     local_ids.insert(id);
                     saved_names.push((b.name.clone(), prev));
@@ -623,10 +593,7 @@ impl<'a> UniquenessChecker<'a> {
 
             TypedExprKind::Fn {
                 params,
-                param_quals,
-                param_func_quals,
-                ret_qual,
-                ret_func_quals,
+                func_quals,
                 body,
                 ..
             } => {
@@ -641,38 +608,27 @@ impl<'a> UniquenessChecker<'a> {
                 check_no_restricted_captures(&free, env, "closure")?;
 
                 let mut fn_env = env.shared_only_env();
-                for (((pname, _), &pqual), pfquals) in params
-                    .iter()
-                    .zip(param_quals.iter())
-                    .zip(param_func_quals.iter())
-                {
+                for ((pname, _), pspec) in params.iter().zip(&func_quals.params) {
                     fn_env.insert(
                         pname.clone(),
-                        binding_kind_from_qual(pqual),
-                        pfquals.clone(),
+                        binding_kind_from_qual(pspec.qual),
+                        pspec.func.as_deref().cloned(),
                     );
                 }
                 let bres = self.check_body(body, &mut fn_env, UseMode::Consume)?;
                 let ret_span = body.last().map_or(expr.span, |e| e.span);
-                self.check_return(&bres, *ret_qual, ret_func_quals.as_ref(), ret_span, "`fn`")?;
+                self.check_return(&bres, &func_quals.ret, ret_span, "`fn`")?;
 
                 Ok(EvalResult {
                     qual: Qualifier::Shared,
-                    func_quals: Some(FuncQuals {
-                        params: param_quals.clone(),
-                        ret: *ret_qual,
-                    }),
+                    func_quals: Some(func_quals.clone()),
                     borrowed_ids: Vec::new(),
                 })
             }
 
             TypedExprKind::Do(exprs) => self.check_body(exprs, env, mode),
 
-            TypedExprKind::Qualify {
-                expr: inner,
-                qual,
-                func_quals,
-            } => {
+            TypedExprKind::Qualify { expr: inner, spec } => {
                 let res = self.check_expr(inner, env, UseMode::Consume)?;
                 if res.qual == Qualifier::Read {
                     return Err(CompileError::new(
@@ -681,7 +637,7 @@ impl<'a> UniquenessChecker<'a> {
                         expr.span,
                     ));
                 }
-                if *qual == Qualifier::Uniq && res.qual != Qualifier::Uniq {
+                if spec.qual == Qualifier::Uniq && res.qual != Qualifier::Uniq {
                     return Err(CompileError::new(
                         "uniqueness",
                         format!("cannot cast `{}` value to `(uniq ...)`", res.qual),
@@ -690,13 +646,13 @@ impl<'a> UniquenessChecker<'a> {
                 }
                 check_func_quals_compat(
                     res.func_quals.as_ref(),
-                    func_quals.as_ref(),
+                    spec.func.as_deref(),
                     expr.span,
                     "`as`",
                 )?;
                 Ok(EvalResult {
-                    qual: *qual,
-                    func_quals: func_quals.clone().or(res.func_quals),
+                    qual: spec.qual,
+                    func_quals: spec.func.as_deref().cloned().or(res.func_quals),
                     borrowed_ids: Vec::new(),
                 })
             }
@@ -712,29 +668,16 @@ impl<'a> UniquenessChecker<'a> {
         env: &mut Env,
         call_span: Span,
     ) -> Result<EvalResult, CompileError> {
-        let (fquals, param_fquals, ret_fquals) = match &callee.kind {
-            TypedExprKind::DefnRef { name, .. } => {
-                let defn = &self.program.defns[name];
-                (
-                    defn_func_quals(defn),
-                    defn.param_func_quals.clone(),
-                    defn.ret_func_quals.clone(),
-                )
+        let fquals = match &callee.kind {
+            TypedExprKind::DefnRef { name, .. } => self.program.defns[name].func_quals.clone(),
+            TypedExprKind::BuiltinRef { builtin, .. } => builtin.func_quals(),
+            TypedExprKind::RecordCtorRef { .. } | TypedExprKind::VariantCtorRef { .. } => {
+                FuncQuals::all_shared(args.len())
             }
-            TypedExprKind::BuiltinRef { builtin, .. } => {
-                (builtin.func_quals(), vec![None; args.len()], None)
-            }
-            TypedExprKind::RecordCtorRef { .. } | TypedExprKind::VariantCtorRef { .. } => (
-                FuncQuals::all_shared(args.len()),
-                vec![None; args.len()],
-                None,
-            ),
             _ => {
                 let cres = self.check_expr(callee, env, UseMode::Consume)?;
-                let fq = cres
-                    .func_quals
-                    .unwrap_or_else(|| FuncQuals::all_shared(args.len()));
-                (fq, vec![None; args.len()], None)
+                cres.func_quals
+                    .unwrap_or_else(|| FuncQuals::all_shared(args.len()))
             }
         };
 
@@ -742,11 +685,11 @@ impl<'a> UniquenessChecker<'a> {
         let pre_len = env.states.len();
         let pre_consumed: Vec<bool> = env.states.iter().map(|s| s.consumed_at.is_some()).collect();
 
+        let default_param = QualSpec::shared();
         let mut call_borrows: Vec<(BindId, Span)> = Vec::new();
         for (idx, arg) in args.iter().enumerate() {
-            let pqual = fquals.params.get(idx).copied().unwrap_or(Qualifier::Shared);
-            let pfqual = param_fquals.get(idx).and_then(|o| o.as_ref());
-            match pqual {
+            let pspec = fquals.params.get(idx).unwrap_or(&default_param);
+            match pspec.qual {
                 Qualifier::Read => {
                     let ares = self.check_expr(arg, env, UseMode::Borrow)?;
                     for bid in ares.borrowed_ids {
@@ -781,7 +724,7 @@ impl<'a> UniquenessChecker<'a> {
                     }
                     check_func_quals_compat(
                         ares.func_quals.as_ref(),
-                        pfqual,
+                        pspec.func.as_deref(),
                         arg.span,
                         &format!("argument {}", idx + 1),
                     )?;
@@ -805,8 +748,8 @@ impl<'a> UniquenessChecker<'a> {
         }
 
         Ok(EvalResult {
-            qual: fquals.ret,
-            func_quals: ret_fquals,
+            qual: fquals.ret.qual,
+            func_quals: fquals.ret.func.as_deref().cloned(),
             borrowed_ids: Vec::new(),
         })
     }
@@ -845,18 +788,11 @@ fn bind_pattern(
 }
 
 fn merge_arm_func_quals(arms: &[(Span, EvalResult)]) -> Result<Option<FuncQuals>, CompileError> {
-    let mut first: Option<&FuncQuals> = None;
-    let mut all_same = true;
-    for (_, res) in arms {
-        match (&first, &res.func_quals) {
-            (None, Some(fq)) => first = Some(fq),
-            (Some(f), Some(fq)) if *f != fq => all_same = false,
-            (Some(_), None) => all_same = false,
-            _ => {}
-        }
-    }
-    if all_same {
-        return Ok(first.cloned());
+    let Some((_, first)) = arms.first() else {
+        return Ok(None);
+    };
+    if arms.iter().all(|(_, r)| r.func_quals == first.func_quals) {
+        return Ok(first.func_quals.clone());
     }
     for (span, res) in arms {
         check_func_quals_compat(res.func_quals.as_ref(), None, *span, "`match` arm")?;
