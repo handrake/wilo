@@ -130,6 +130,14 @@ Major language and compiler changes are specified in `docs/rfcs/` prior to imple
 - [RFC-11: Built-in `Hash` Constraint, Array Insert/Remove, and Persistent HAMT `HashMap` (`std/hashmap.wilo`)](docs/rfcs/rfc-11.md) — Implemented
 - [RFC-85: Kani Bounded Model Checking for Compiler Core Kernels](docs/rfcs/rfc-85.md) — Draft
 
+### Functional Storage & LSM Roadmap — Phase 5: Functional LSM-Tree, Compaction, VLog, MVCC Transactions & Verified KV Facade (RFC-78 – RFC-83)
+- [RFC-78: Pure Compaction Planner and Cost Model (`std/compaction_plan.wilo`: Leveled and Tiered/Universal)](docs/rfcs/rfc-78.md) — Draft
+- [RFC-79: Streaming Pure Compaction Executor and Snapshot-Safe File GC (`std/compaction.wilo`)](docs/rfcs/rfc-79.md) — Draft
+- [RFC-80: Immutable Value-Log (WiscKey / BlobDB) Separation and Pure Blob GC (`std/vlog.wilo`)](docs/rfcs/rfc-80.md) — Draft
+- [RFC-81: Functional LSM-Tree Engine Core (`std/lsm.wilo`): Read Path, Write Path, Flush, and Backpressure](docs/rfcs/rfc-81.md) — Draft
+- [RFC-82: Pure MVCC Snapshots, Optimistic Concurrency Control, and SSI Transactions (`std/mvcc_tx.wilo`)](docs/rfcs/rfc-82.md) — Draft
+- [RFC-83: Functional Key-Value Store Facade (`std/kv.wilo`), Column Families, Merge Operators, and Formal Verification Contracts](docs/rfcs/rfc-83.md) — Draft
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for architectural invariants, verification commands, and commit conventions (feature branches and Conventional Commits). Issues and pull requests are welcome on [GitHub](https://github.com/handrake/wilo).
