@@ -14,7 +14,7 @@ A live register of verified compiler bugs, runtime limitations, and specificatio
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | `#001` | [Duplicate recursive array types](#001-duplicate-recursive-array-types) | Interning `(array T)` before `T` registers two distinct WasmGC array types for the same element | High | `resolved` | `lower/registry` |
 | `#002` | [Non-regular recursive generic types](#002-non-regular-recursive-generic-types) | Growing type arguments in recursive `deftype`/`defrecord` overflow the compiler stack | High | `resolved` | `typecheck`, `lower/registry` |
-| `#003` | [Macro hygiene excludes `_` binders](#003-macro-hygiene-excludes-_-binders) | Template-introduced `_` in `let`, `fn`, `letrec`, and `defn` params captures caller's `_` | Medium | `open` | `macro_expand` |
+| `#003` | [Macro hygiene excludes `_` binders](#003-macro-hygiene-excludes-_-binders) | Template-introduced `_` in `let`, `fn`, `letrec`, and `defn` params captures caller's `_` | Medium | `resolved` | `macro_expand` |
 | `#004` | [Unchecked WASI `fd_write` output](#004-unchecked-wasi-fd_write-output) | Stdout helpers drop `errno` and ignore `nwritten`, risking silent data loss on partial writes | Medium | `open` | `emit_wat/runtime` |
 | `#005` | [`str-slice` breaks UTF-8 invariant](#005-str-slice-breaks-utf-8-invariant) | Byte-indexed slicing can split a multi-byte UTF-8 scalar value, contradicting RFC-8's `str` contract | Low | `resolved` | `emit_wat/runtime`, `RFC-3`/`RFC-8` |
 
@@ -122,7 +122,7 @@ Avoid non-regular recursive generic types (keep recursive type arguments identic
 
 ## #003: Macro hygiene excludes `_` binders
 
-- **Status:** `open`
+- **Status:** `resolved` (removed `&& name != "_"` from `maybe_rename_binder`; `match` wildcards remain unrenamed in `hygiene_pattern`)
 - **Severity:** Medium
 - **Component:** `macro_expand` (`src/macro_expand.rs`, lines 851–866; `src/typecheck/infer.rs`, lines 799–930)
 - **Verified:** Reproduced via `wilo expand` / `wilo run` (`5255d75`)
