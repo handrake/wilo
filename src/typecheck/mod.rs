@@ -2,14 +2,15 @@ mod builtin;
 mod infer;
 mod pattern;
 mod scc;
+mod uniqueness;
 
 pub use builtin::Builtin;
 
 use std::collections::HashMap;
 
-use crate::ast::{Program, TypeExpr};
+use crate::ast::{PrimType, Program, TypeExpr};
 use crate::span::{CompileError, Span};
-use crate::types::{Constraint, Scheme, Type, TypeVarId};
+use crate::types::{Constraint, FuncQuals, QualSpec, Qualifier, Scheme, Type, TypeVarId};
 
 #[derive(Debug, Clone)]
 pub struct TypedRecordDef {
@@ -49,6 +50,7 @@ pub struct TypedDefn {
     pub scheme: Scheme,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub func_quals: FuncQuals,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -97,6 +99,7 @@ pub struct TypedLetRecBinding {
     pub fn_ty: Type,
     pub params: Vec<(String, Type)>,
     pub ret_ty: Type,
+    pub func_quals: FuncQuals,
     pub body: Vec<TypedExpr>,
     pub span: Span,
 }
@@ -153,6 +156,7 @@ pub enum TypedExprKind {
     },
     Let {
         bindings: Vec<(String, Type, TypedExpr)>,
+        binding_quals: Vec<Option<QualSpec>>,
         body: Vec<TypedExpr>,
     },
     LetRec {
@@ -162,6 +166,7 @@ pub enum TypedExprKind {
     Fn {
         params: Vec<(String, Type)>,
         ret_ty: Type,
+        func_quals: FuncQuals,
         body: Vec<TypedExpr>,
     },
     If {
@@ -170,6 +175,10 @@ pub enum TypedExprKind {
         else_br: Box<TypedExpr>,
     },
     Do(Vec<TypedExpr>),
+    Qualify {
+        expr: Box<TypedExpr>,
+        spec: QualSpec,
+    },
     Call {
         callee: Box<TypedExpr>,
         args: Vec<TypedExpr>,
@@ -203,7 +212,9 @@ pub(super) enum EnvEntry {
 
 pub fn typecheck(program: &Program) -> Result<TypedProgram, CompileError> {
     let mut checker = TypeChecker::new();
-    checker.check_program(program)
+    let typed = checker.check_program(program)?;
+    uniqueness::check_program(&typed)?;
+    Ok(typed)
 }
 
 pub(super) struct TypeChecker {
@@ -401,26 +412,103 @@ impl TypeChecker {
         te: &TypeExpr,
         type_params: &HashMap<String, TypeVarId>,
     ) -> Result<Type, CompileError> {
+        let (ty, _) = self.lower_type_expr_qualified(te, type_params, false, false, false)?;
+        Ok(ty)
+    }
+
+    pub(super) fn lower_type_expr_qualified(
+        &self,
+        te: &TypeExpr,
+        type_params: &HashMap<String, TypeVarId>,
+        allow_read: bool,
+        allow_uniq: bool,
+        allow_func_quals: bool,
+    ) -> Result<(Type, QualSpec), CompileError> {
         match te {
-            TypeExpr::Prim(p) => Ok(Type::Prim(*p)),
+            TypeExpr::Uniq(inner, span) => {
+                if !allow_uniq {
+                    return Err(CompileError::new(
+                        "uniqueness",
+                        "`(uniq ...)` qualifier is not allowed in this position",
+                        *span,
+                    ));
+                }
+                let (inner_ty, inner_spec) =
+                    self.lower_type_expr_qualified(inner, type_params, false, false, false)?;
+                if inner_spec.qual != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
+                    return Err(CompileError::new(
+                        "uniqueness",
+                        format!(
+                            "`(uniq ...)` only applies to `(array T)` or `bytes`, found `{inner_ty}`"
+                        ),
+                        *span,
+                    ));
+                }
+                Ok((inner_ty, QualSpec::plain(Qualifier::Uniq)))
+            }
+            TypeExpr::Read(inner, span) => {
+                if !allow_read {
+                    return Err(CompileError::new(
+                        "uniqueness",
+                        "`(read ...)` borrow qualifier is only allowed on function parameters",
+                        *span,
+                    ));
+                }
+                let (inner_ty, inner_spec) =
+                    self.lower_type_expr_qualified(inner, type_params, false, false, false)?;
+                if inner_spec.qual != Qualifier::Shared || !is_uniqueable_type(&inner_ty) {
+                    return Err(CompileError::new(
+                        "uniqueness",
+                        format!(
+                            "`(read ...)` only applies to `(array T)` or `bytes`, found `{inner_ty}`"
+                        ),
+                        *span,
+                    ));
+                }
+                Ok((inner_ty, QualSpec::plain(Qualifier::Read)))
+            }
+            TypeExpr::Prim(p) => Ok((Type::Prim(*p), QualSpec::shared())),
             TypeExpr::Func(params, ret) => {
                 let mut ps = Vec::with_capacity(params.len());
+                let mut p_specs = Vec::with_capacity(params.len());
                 for p in params {
-                    ps.push(self.lower_type_expr(p, type_params)?);
+                    let (pty, pspec) = self.lower_type_expr_qualified(
+                        p,
+                        type_params,
+                        allow_func_quals,
+                        allow_func_quals,
+                        allow_func_quals,
+                    )?;
+                    ps.push(pty);
+                    p_specs.push(pspec);
                 }
-                let r = self.lower_type_expr(ret, type_params)?;
-                Ok(Type::Func(ps, Box::new(r)))
+                let (r, rspec) = self.lower_type_expr_qualified(
+                    ret,
+                    type_params,
+                    false,
+                    allow_func_quals,
+                    allow_func_quals,
+                )?;
+                let fq = FuncQuals {
+                    params: p_specs,
+                    ret: Box::new(rspec),
+                };
+                Ok((Type::Func(ps, Box::new(r)), QualSpec::func(fq)))
             }
             TypeExpr::Tuple(elems) => {
                 let mut es = Vec::with_capacity(elems.len());
                 for e in elems {
-                    es.push(self.lower_type_expr(e, type_params)?);
+                    let (ety, _) =
+                        self.lower_type_expr_qualified(e, type_params, false, false, false)?;
+                    es.push(ety);
                 }
-                Ok(Type::Tuple(es))
+                Ok((Type::Tuple(es), QualSpec::shared()))
             }
-            TypeExpr::Array(elem) => Ok(Type::Array(Box::new(
-                self.lower_type_expr(elem, type_params)?,
-            ))),
+            TypeExpr::Array(elem) => {
+                let (ety, _) =
+                    self.lower_type_expr_qualified(elem, type_params, false, false, false)?;
+                Ok((Type::Array(Box::new(ety)), QualSpec::shared()))
+            }
             TypeExpr::Named(name, args, span) => {
                 if let Some(&tv) = type_params.get(name) {
                     if !args.is_empty() {
@@ -430,7 +518,7 @@ impl TypeChecker {
                             *span,
                         ));
                     }
-                    return Ok(Type::Var(tv));
+                    return Ok((Type::Var(tv), QualSpec::shared()));
                 }
                 let Some(&arity) = self.type_arities.get(name) else {
                     return Err(CompileError::new(
@@ -451,9 +539,11 @@ impl TypeChecker {
                 }
                 let mut lowered_args = Vec::with_capacity(args.len());
                 for a in args {
-                    lowered_args.push(self.lower_type_expr(a, type_params)?);
+                    let (aty, _) =
+                        self.lower_type_expr_qualified(a, type_params, false, false, false)?;
+                    lowered_args.push(aty);
                 }
-                Ok(Type::Named(name.clone(), lowered_args))
+                Ok((Type::Named(name.clone(), lowered_args), QualSpec::shared()))
             }
         }
     }
@@ -461,6 +551,10 @@ impl TypeChecker {
     pub(super) fn instantiate(&mut self, scheme: &Scheme) -> (Type, Vec<Type>) {
         instantiate_scheme(&mut self.vars, scheme)
     }
+}
+
+fn is_uniqueable_type(ty: &Type) -> bool {
+    matches!(ty, Type::Array(_) | Type::Prim(PrimType::Bytes))
 }
 
 pub(super) fn instantiate_scheme(vars: &mut Vec<VarState>, scheme: &Scheme) -> (Type, Vec<Type>) {

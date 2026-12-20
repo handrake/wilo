@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Defn, Expr, FieldAccess, FloatWidth, IntWidth, PrimType, Program};
 use crate::scope::ScopeMap;
 use crate::span::{CompileError, Span, Spanned};
-use crate::types::{Constraint, Scheme, Type, TypeVarId};
+use crate::types::{Constraint, FuncQuals, QualSpec, Scheme, Type, TypeVarId};
 
 use super::scc::{compute_sccs, tarjan_sccs};
 use super::{
@@ -28,6 +28,8 @@ impl TypeChecker {
             "fn",
             "tuple",
             "array",
+            "uniq",
+            "read",
         ];
 
         // Pass 1: register all nominal type names and their arities so mutually
@@ -331,13 +333,19 @@ impl TypeChecker {
             let scc_set: HashSet<String> = scc.iter().cloned().collect();
 
             // Step 1: allocate monomorphic signatures for every defn in this SCC
-            type SccSig = (Vec<(String, Type)>, Type, Type);
+            struct SccSig {
+                params: Vec<(String, Type)>,
+                ret_ty: Type,
+                func_quals: FuncQuals,
+                fn_ty: Type,
+            }
             let mut scc_sigs: HashMap<String, SccSig> = HashMap::new();
             for name in &scc {
                 let defn = defn_map[name];
                 let mut seen_params = HashSet::new();
                 let mut params = Vec::with_capacity(defn.params.len());
                 let mut param_tys = Vec::with_capacity(defn.params.len());
+                let mut param_specs = Vec::with_capacity(defn.params.len());
                 for p in &defn.params {
                     if !seen_params.insert(p.name.clone()) {
                         return Err(CompileError::new(
@@ -346,16 +354,17 @@ impl TypeChecker {
                             p.span,
                         ));
                     }
-                    let ty = match &p.ty {
-                        Some(te) => self.lower_type_expr(te, &no_tp)?,
-                        None => self.fresh_ty(Constraint::Any),
+                    let (ty, spec) = match &p.ty {
+                        Some(te) => self.lower_type_expr_qualified(te, &no_tp, true, true, true)?,
+                        None => (self.fresh_ty(Constraint::Any), QualSpec::shared()),
                     };
                     param_tys.push(ty.clone());
                     params.push((p.name.clone(), ty));
+                    param_specs.push(spec);
                 }
-                let ret_ty = match &defn.ret_ty {
-                    Some(te) => self.lower_type_expr(te, &no_tp)?,
-                    None => self.fresh_ty(Constraint::Any),
+                let (ret_ty, ret_spec) = match &defn.ret_ty {
+                    Some(te) => self.lower_type_expr_qualified(te, &no_tp, false, true, true)?,
+                    None => (self.fresh_ty(Constraint::Any), QualSpec::shared()),
                 };
                 let fn_ty = Type::Func(param_tys, Box::new(ret_ty.clone()));
                 self.global_env.insert(
@@ -365,14 +374,26 @@ impl TypeChecker {
                         ty: fn_ty.clone(),
                     },
                 );
-                scc_sigs.insert(name.clone(), (params, ret_ty, fn_ty));
+                scc_sigs.insert(
+                    name.clone(),
+                    SccSig {
+                        params,
+                        ret_ty,
+                        func_quals: FuncQuals {
+                            params: param_specs,
+                            ret: Box::new(ret_spec),
+                        },
+                        fn_ty,
+                    },
+                );
             }
 
             // Step 2: typecheck every defn body in the SCC
             let mut raw_bodies: HashMap<String, Vec<TypedExpr>> = HashMap::new();
             for name in &scc {
                 let defn = defn_map[name];
-                let (params, ret_ty, _) = scc_sigs[name].clone();
+                let params = scc_sigs[name].params.clone();
+                let ret_ty = scc_sigs[name].ret_ty.clone();
                 let mut local_env = ScopeMap::new();
                 for (pname, pty) in &params {
                     local_env.insert(pname.clone(), pty.clone());
@@ -385,7 +406,7 @@ impl TypeChecker {
             // Step 3: generalize every defn in the SCC
             let mut scc_schemes: HashMap<String, Scheme> = HashMap::new();
             for name in &scc {
-                let (_, _, fn_ty) = &scc_sigs[name];
+                let fn_ty = &scc_sigs[name].fn_ty;
                 let resolved_fn_ty = self.resolve_deep(fn_ty);
                 let mut fvs = Vec::new();
                 collect_free_vars(&resolved_fn_ty, &mut fvs);
@@ -410,12 +431,13 @@ impl TypeChecker {
             // Step 4: resolve types and patch intra-SCC DefnRef type_args
             for name in &scc {
                 let defn = defn_map[name];
-                let (params, ret_ty, _) = &scc_sigs[name];
-                let resolved_params = params
+                let sig = &scc_sigs[name];
+                let resolved_params = sig
+                    .params
                     .iter()
                     .map(|(n, t)| (n.clone(), self.resolve_deep(t)))
                     .collect();
-                let resolved_ret = self.resolve_deep(ret_ty);
+                let resolved_ret = self.resolve_deep(&sig.ret_ty);
                 let mut body = raw_bodies.remove(name).unwrap();
                 for expr in &mut body {
                     self.finalize_expr(expr, &scc_set, &scc_schemes);
@@ -427,6 +449,7 @@ impl TypeChecker {
                         scheme: scc_schemes[name].clone(),
                         params: resolved_params,
                         ret_ty: resolved_ret,
+                        func_quals: sig.func_quals.clone(),
                         body,
                         span: defn.span,
                     },
@@ -525,7 +548,7 @@ impl TypeChecker {
                     }
                 }
             }
-            TypedExprKind::Let { bindings, body } => {
+            TypedExprKind::Let { bindings, body, .. } => {
                 for (_, ty, init) in bindings.iter_mut() {
                     *ty = self.resolve_deep(ty);
                     self.finalize_expr(init, scc_set, scc_schemes);
@@ -553,6 +576,7 @@ impl TypeChecker {
                 params,
                 ret_ty,
                 body,
+                ..
             } => {
                 for (_, ty) in params.iter_mut() {
                     *ty = self.resolve_deep(ty);
@@ -575,6 +599,9 @@ impl TypeChecker {
                 for e in exprs.iter_mut() {
                     self.finalize_expr(e, scc_set, scc_schemes);
                 }
+            }
+            TypedExprKind::Qualify { expr, .. } => {
+                self.finalize_expr(expr, scc_set, scc_schemes);
             }
             TypedExprKind::Call { callee, args } => {
                 self.finalize_expr(callee, scc_set, scc_schemes);
@@ -867,22 +894,26 @@ impl TypeChecker {
             Expr::Let { bindings, body } => {
                 let mut inner_env = env.enter();
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
+                let mut binding_quals = Vec::with_capacity(bindings.len());
                 for b in bindings {
                     let val = self.check_expr(&b.value, &mut inner_env)?;
-                    let bind_ty = if let Some(ann) = &b.ty {
-                        let expected = self.lower_type_expr(ann, &no_tp)?;
+                    let (bind_ty, ann_spec) = if let Some(ann) = &b.ty {
+                        let (expected, spec) =
+                            self.lower_type_expr_qualified(ann, &no_tp, false, true, true)?;
                         self.unify(&expected, &val.ty, b.span)?;
-                        expected
+                        (expected, Some(spec))
                     } else {
-                        val.ty.clone()
+                        (val.ty.clone(), None)
                     };
                     inner_env.insert(b.name.clone(), bind_ty.clone());
                     typed_bindings.push((b.name.clone(), bind_ty, val));
+                    binding_quals.push(ann_spec);
                 }
                 let (typed_body, last_ty) = self.check_body(body, &mut inner_env)?;
                 Ok(TypedExpr {
                     kind: TypedExprKind::Let {
                         bindings: typed_bindings,
+                        binding_quals,
                         body: typed_body,
                     },
                     ty: last_ty,
@@ -893,6 +924,7 @@ impl TypeChecker {
                 let mut inner_env = env.enter();
                 let mut seen_names = HashSet::new();
                 let mut binding_tys = Vec::with_capacity(bindings.len());
+                let mut binding_ann_fquals = Vec::with_capacity(bindings.len());
                 for b in bindings {
                     if !seen_names.insert(b.name.clone()) {
                         return Err(CompileError::new(
@@ -901,21 +933,29 @@ impl TypeChecker {
                             b.span,
                         ));
                     }
-                    let ty = match &b.ty {
-                        Some(ann) => self.lower_type_expr(ann, &no_tp)?,
-                        None => self.fresh_ty(Constraint::Any),
+                    let (ty, fquals) = match &b.ty {
+                        Some(ann) => {
+                            let (t, spec) =
+                                self.lower_type_expr_qualified(ann, &no_tp, false, false, true)?;
+                            (t, spec.func.map(|f| *f))
+                        }
+                        None => (self.fresh_ty(Constraint::Any), None),
                     };
                     inner_env.insert(b.name.clone(), ty.clone());
                     binding_tys.push(ty);
+                    binding_ann_fquals.push(fquals);
                 }
 
                 let mut typed_bindings = Vec::with_capacity(bindings.len());
-                for (b, expected_fn_ty) in bindings.iter().zip(binding_tys) {
+                for ((b, expected_fn_ty), ann_fquals) in
+                    bindings.iter().zip(binding_tys).zip(binding_ann_fquals)
+                {
                     let mut fn_env = inner_env.enter();
                     let mut seen_params = HashSet::new();
                     let mut typed_params = Vec::with_capacity(b.params.len());
                     let mut param_tys = Vec::with_capacity(b.params.len());
-                    for p in &b.params {
+                    let mut param_specs = Vec::with_capacity(b.params.len());
+                    for (idx, p) in b.params.iter().enumerate() {
                         if !seen_params.insert(p.name.clone()) {
                             return Err(CompileError::new(
                                 "type",
@@ -926,22 +966,56 @@ impl TypeChecker {
                                 p.span,
                             ));
                         }
-                        let pty = match &p.ty {
-                            Some(te) => self.lower_type_expr(te, &no_tp)?,
-                            None => self.fresh_ty(Constraint::Any),
+                        let (pty, mut pspec) = match &p.ty {
+                            Some(te) => {
+                                self.lower_type_expr_qualified(te, &no_tp, true, true, true)?
+                            }
+                            None => (self.fresh_ty(Constraint::Any), QualSpec::shared()),
                         };
+                        if let Some(ref afq) = ann_fquals
+                            && let Some(aspec) = afq.params.get(idx)
+                        {
+                            if p.ty.is_none() {
+                                pspec = aspec.clone();
+                            } else if pspec != *aspec {
+                                return Err(CompileError::new(
+                                    "uniqueness",
+                                    format!(
+                                        "qualifier mismatch on parameter `{}` of `letrec` binding `{}`",
+                                        p.name, b.name
+                                    ),
+                                    p.span,
+                                ));
+                            }
+                        }
                         fn_env.insert(p.name.clone(), pty.clone());
                         param_tys.push(pty.clone());
                         typed_params.push((p.name.clone(), pty));
+                        param_specs.push(pspec);
                     }
                     let (typed_fn_body, body_ty) = self.check_body(&b.body, &mut fn_env)?;
-                    let final_ret = if let Some(ann) = &b.ret_ty {
-                        let expected = self.lower_type_expr(ann, &no_tp)?;
+                    let (final_ret, mut ret_spec) = if let Some(ann) = &b.ret_ty {
+                        let (expected, rspec) =
+                            self.lower_type_expr_qualified(ann, &no_tp, false, true, true)?;
                         self.unify(&expected, &body_ty, b.fn_span)?;
-                        expected
+                        (expected, rspec)
                     } else {
-                        body_ty
+                        (body_ty, QualSpec::shared())
                     };
+                    if let Some(ref afq) = ann_fquals {
+                        if b.ret_ty.is_none() {
+                            ret_spec = (*afq.ret).clone();
+                        } else if ret_spec != *afq.ret {
+                            return Err(CompileError::new(
+                                "uniqueness",
+                                format!(
+                                    "return qualifier mismatch on `letrec` binding `{}`",
+                                    b.name
+                                ),
+                                b.fn_span,
+                            ));
+                        }
+                    }
                     let inferred_fn_ty = Type::Func(param_tys, Box::new(final_ret.clone()));
                     self.unify(&expected_fn_ty, &inferred_fn_ty, b.span)?;
                     typed_bindings.push(TypedLetRecBinding {
@@ -949,6 +1023,10 @@ impl TypeChecker {
                         fn_ty: expected_fn_ty,
                         params: typed_params,
                         ret_ty: final_ret,
+                        func_quals: FuncQuals {
+                            params: param_specs,
+                            ret: Box::new(ret_spec),
+                        },
                         body: typed_fn_body,
                         span: b.span,
                     });
@@ -973,6 +1051,7 @@ impl TypeChecker {
                 let mut seen = HashSet::new();
                 let mut typed_params = Vec::with_capacity(params.len());
                 let mut param_tys = Vec::with_capacity(params.len());
+                let mut param_specs = Vec::with_capacity(params.len());
                 for p in params {
                     if !seen.insert(p.name.clone()) {
                         return Err(CompileError::new(
@@ -981,27 +1060,33 @@ impl TypeChecker {
                             p.span,
                         ));
                     }
-                    let ty = match &p.ty {
-                        Some(te) => self.lower_type_expr(te, &no_tp)?,
-                        None => self.fresh_ty(Constraint::Any),
+                    let (ty, spec) = match &p.ty {
+                        Some(te) => self.lower_type_expr_qualified(te, &no_tp, true, true, true)?,
+                        None => (self.fresh_ty(Constraint::Any), QualSpec::shared()),
                     };
                     inner_env.insert(p.name.clone(), ty.clone());
                     param_tys.push(ty.clone());
                     typed_params.push((p.name.clone(), ty));
+                    param_specs.push(spec);
                 }
                 let (typed_body, body_ty) = self.check_body(body, &mut inner_env)?;
-                let final_ret = if let Some(ann) = ret_ty {
-                    let expected = self.lower_type_expr(ann, &no_tp)?;
+                let (final_ret, ret_spec) = if let Some(ann) = ret_ty {
+                    let (expected, rspec) =
+                        self.lower_type_expr_qualified(ann, &no_tp, false, true, true)?;
                     self.unify(&expected, &body_ty, span)?;
-                    expected
+                    (expected, rspec)
                 } else {
-                    body_ty
+                    (body_ty, QualSpec::shared())
                 };
                 let fn_ty = Type::Func(param_tys, Box::new(final_ret.clone()));
                 Ok(TypedExpr {
                     kind: TypedExprKind::Fn {
                         params: typed_params,
                         ret_ty: final_ret,
+                        func_quals: FuncQuals {
+                            params: param_specs,
+                            ret: Box::new(ret_spec),
+                        },
                         body: typed_body,
                     },
                     ty: fn_ty,
@@ -1038,11 +1123,18 @@ impl TypeChecker {
                 })
             }
             Expr::As { ty, expr: inner } => {
-                let expected = self.lower_type_expr(ty, &no_tp)?;
-                let mut tinner = self.check_expr(inner, env)?;
+                let (expected, spec) =
+                    self.lower_type_expr_qualified(ty, &no_tp, false, true, true)?;
+                let tinner = self.check_expr(inner, env)?;
                 self.unify(&expected, &tinner.ty, span)?;
-                tinner.ty = expected;
-                Ok(tinner)
+                Ok(TypedExpr {
+                    kind: TypedExprKind::Qualify {
+                        expr: Box::new(tinner),
+                        spec,
+                    },
+                    ty: expected,
+                    span,
+                })
             }
             Expr::Call { callee, args } => {
                 let tcallee = if matches!(&callee.node, Expr::Var(s) if s == "-")

@@ -151,9 +151,12 @@ pub(super) fn array_helper_name(helper: ArrayHelper) -> String {
     };
     match helper {
         ArrayHelper::Make(t) => format!("{}_make", prefix(t)),
+        ArrayHelper::Clone(t) => format!("{}_clone", prefix(t)),
         ArrayHelper::Init(t, SigId(sid)) => format!("{}_init_s{sid}", prefix(t)),
         ArrayHelper::Get(t) => format!("{}_get", prefix(t)),
         ArrayHelper::Set(t) => format!("{}_set", prefix(t)),
+        ArrayHelper::SetInPlace(t) => format!("{}_set_mut", prefix(t)),
+        ArrayHelper::SwapInPlace(t) => format!("{}_swap_mut", prefix(t)),
         ArrayHelper::Slice(t) => format!("{}_slice", prefix(t)),
         ArrayHelper::Concat(t) => format!("{}_concat", prefix(t)),
         ArrayHelper::Push(t) => format!("{}_push", prefix(t)),

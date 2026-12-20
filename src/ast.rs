@@ -50,6 +50,8 @@ pub enum TypeExpr {
     Tuple(Vec<TypeExpr>),
     Array(Box<TypeExpr>),
     Named(String, Vec<TypeExpr>, Span),
+    Uniq(Box<TypeExpr>, Span),
+    Read(Box<TypeExpr>, Span),
 }
 
 #[derive(Debug, Clone, PartialEq)]
